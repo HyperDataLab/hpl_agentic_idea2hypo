@@ -25,19 +25,34 @@ class LlmSettingsBody(BaseModel):
     )
 
 
+_CORPUS_ID = r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+MAX_CORPORA = 10
+
+
 class RunSourcesBody(BaseModel):
     """Lab sources for one run, reached through the Cloudflare Worker (``api.worker_url``)."""
 
     corpus_id: str | None = Field(
         default=None,
-        pattern=r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+        pattern=_CORPUS_ID,
         description="PaperLab corpus used as a seed set",
+    )
+    corpus_ids: list[Annotated[str, Field(pattern=_CORPUS_ID)]] = Field(
+        default_factory=list,
+        max_length=MAX_CORPORA,
+        description="More PaperLab corpora used as seed sets, next to `corpus_id`",
     )
     lab_kg: bool = Field(default=False, description="Search the lab knowledge graph")
     sciatlas: bool = Field(default=False, description="Ids from SciAtlas, records from OpenAlex")
     fulltext: bool = Field(
         default=False, description="Read PDFs Paper Fetch Hub stored (GROBID) in stage 6"
     )
+
+    @property
+    def corpora(self) -> tuple[str, ...]:
+        """Every corpus picked, `corpus_id` first, each once (ids compared case-insensitively)."""
+        ids = [self.corpus_id, *self.corpus_ids] if self.corpus_id else self.corpus_ids
+        return tuple(dict.fromkeys(i.lower() for i in ids))
 
 
 IntentKind = Literal["test", "compare", "explain", "explore_dataset"]

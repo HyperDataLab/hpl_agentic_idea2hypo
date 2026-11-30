@@ -211,7 +211,7 @@ class RunService:
 
         ``gateway_id`` is the id the Worker knows the run by (its ``platform_run_id``).
         """
-        if not (sources.corpus_id or sources.lab_kg or sources.sciatlas or sources.fulltext):
+        if not (sources.corpora or sources.lab_kg or sources.sciatlas or sources.fulltext):
             return services
         api = self.config.api
         if not api.worker_url:
@@ -229,7 +229,7 @@ class RunService:
         extra = [
             name
             for name, wanted in (
-                ("paperlab_corpus", bool(sources.corpus_id)),
+                ("paperlab_corpus", bool(sources.corpora)),
                 ("lab_kg", sources.lab_kg),
                 ("sciatlas", sources.sciatlas),
             )
@@ -245,7 +245,7 @@ class RunService:
         if self._injected is None and extra:
             literature = build_literature(
                 literature_cfg, cache_root=config.cache_root, gateway=gateway,
-                corpus_id=sources.corpus_id or "",
+                corpus_ids=sources.corpora,
             )  # fmt: skip
         return dataclasses.replace(
             services,

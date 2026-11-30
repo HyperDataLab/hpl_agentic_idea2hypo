@@ -23,6 +23,7 @@ from tests.conftest import make_services, request
 
 WORKER = "https://worker.test/internal"
 CORPUS = "00000000-0000-4000-8000-000000000001"
+CORPUS_2 = "00000000-0000-4000-8000-000000000002"
 
 TEI = """<TEI xmlns="http://www.tei-c.org/ns/1.0"><teiHeader><profileDesc><abstract>
 <p>Short   abstract.</p></abstract></profileDesc></teiHeader><text><body>
@@ -79,9 +80,17 @@ class Lab:
                 {"identifiers": {"paperIds": ["m1", "m2", "m1"]}},
                 {"identifiers": {"paperIds": ["m3"]}},
             ]}, "version": "v"})  # fmt: skip
+        if route == f"/corpora/{CORPUS_2}":
+            return httpx.Response(200, json={"corpus": {"members": [
+                {"identifiers": {"paperIds": ["m1", "m4"]}},
+            ]}, "version": "v"})  # fmt: skip
         if route.startswith("/v1/papers/"):
             pid = route.split("/")[3]
-            meta = {"m1": {"doi": "10.1000/w7"}, "m2": {"title": "No DOI member"}}.get(pid)
+            meta = {
+                "m1": {"doi": "10.1000/w7"},
+                "m2": {"title": "No DOI member"},
+                "m4": {"doi": "10.1000/w8"},
+            }.get(pid)  # fmt: skip
             if meta is None:
                 return httpx.Response(404, json={"error": "not_found"})
             return httpx.Response(200, json={"document": {"metadata": meta}})
@@ -127,6 +136,17 @@ async def test_corpus_is_returned_once() -> None:
     first = await provider.search("q1", limit=20)
     assert sorted(p.title for p in first) == ["No DOI member", "OpenAlex work 7"]
     assert await provider.search("q2", limit=20) == []
+
+
+async def test_several_corpora_are_merged() -> None:
+    gateway, openalex = wiring(Lab())
+    provider = PaperLabCorpusProvider(gateway, [CORPUS, CORPUS_2], openalex)
+    papers = await provider.search("q1", limit=20)
+    assert sorted(p.title for p in papers) == [
+        "No DOI member",
+        "OpenAlex work 7",
+        "OpenAlex work 8",
+    ]
 
 
 async def test_lab_errors_are_provider_errors() -> None:
