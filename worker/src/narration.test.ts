@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Bucket } from './app';
-import { allowedNumbers, narrationRoute, parseSegments, unsupportedNumbers, type NarrationDeps } from './narration';
+import { allowedNumbers, narrationRoute, parseSegments, readChat, unsupportedNumbers, type NarrationDeps } from './narration';
 
 function memoryBucket(): Bucket & { keys: () => string[] } {
   const objects = new Map<string, ArrayBuffer>();
@@ -53,6 +53,20 @@ describe('numbers', () => {
     const allowed = allowedNumbers(DIGEST);
     expect(unsupportedNumbers('Điểm 0,82 tức 82%, ngưỡng 0.6, 140 ứng viên, 3 ý', allowed)).toEqual([]);
     expect(unsupportedNumbers('độ chính xác 97.5', allowed)).toEqual(['97.5']);
+  });
+});
+
+describe('readChat', () => {
+  it('reads a streamed answer and a plain one', async () => {
+    const sse = [
+      'data: {"choices":[{"delta":{"content":"Xin "}}]}',
+      '',
+      'data: {"choices":[{"delta":{"content":"chào"}}]}',
+      '',
+      'data: [DONE]',
+    ].join('\n');
+    expect(await readChat(new Response(sse))).toBe('Xin chào');
+    expect(await readChat(Response.json({ choices: [{ message: { content: 'ok' } }] }))).toBe('ok');
   });
 });
 

@@ -215,21 +215,41 @@ function parseLlm(value: unknown): Llm | null {
 
 class LlmError extends Error {}
 
+/** Text of an OpenAI-compatible chat answer, streamed (as the engine asks 9router) or as one JSON body. */
+export async function readChat(response: Response): Promise<string> {
+  const raw = await response.text();
+  if (!/^data:/m.test(raw)) {
+    const body = JSON.parse(raw) as { choices?: { message?: { content?: unknown } }[] };
+    const content = body.choices?.[0]?.message?.content;
+    return typeof content === 'string' ? content : '';
+  }
+  let text = '';
+  for (const line of raw.split(/\r?\n/)) {
+    const data = line.startsWith('data:') ? line.slice(5).trim() : '';
+    if (!data || data === '[DONE]') continue;
+    try {
+      const chunk = JSON.parse(data) as { choices?: { delta?: { content?: unknown } }[] };
+      const piece = chunk.choices?.[0]?.delta?.content;
+      if (typeof piece === 'string') text += piece;
+    } catch {
+      // a keep-alive or a partial line: nothing to add
+    }
+  }
+  return text;
+}
+
 async function chat(deps: NarrationDeps, llm: Llm, messages: { role: string; content: string }[]): Promise<string> {
   const response = await deps
     .fetch(`${llm.base_url}/chat/completions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${llm.api_key}` },
-      body: JSON.stringify({ model: llm.model, messages, temperature: 0.4 }),
+      body: JSON.stringify({ model: llm.model, messages, stream: true }),
     })
     .catch(() => null);
   if (!response) throw new LlmError('the LLM endpoint could not be reached');
   if (!response.ok) throw new LlmError(`the LLM endpoint answered ${response.status}`);
-  const body = (await response.json().catch(() => null)) as {
-    choices?: { message?: { content?: unknown } }[];
-  } | null;
-  const content = body?.choices?.[0]?.message?.content;
-  if (typeof content !== 'string' || !content.trim()) throw new LlmError('the LLM returned no text');
+  const content = await readChat(response).catch(() => '');
+  if (!content.trim()) throw new LlmError('the LLM returned no text');
   return content;
 }
 
@@ -370,8 +390,10 @@ async function audio(deps: NarrationDeps, runId: string, scriptKey: string, inde
     ? ((await request.json().catch(() => ({}))) as Record<string, unknown>)
     : {};
   const overrides = body.voices && typeof body.voices === 'object' ? (body.voices as Record<string, unknown>) : {};
+  const narrator = voiceFor(deps, 'narrator', overrides);
   const voice = voiceFor(deps, segment.speaker, overrides);
-  const id = await voiceId(deps, voice);
+  // An agent's voice that the account does not have speaks with the narrator's voice instead.
+  const id = (await voiceId(deps, voice)) ?? (voice === narrator ? null : await voiceId(deps, narrator));
   if (!id) return fail(422, 'voice_not_found', `ElevenLabs has no voice "${voice}" in this account.`);
 
   const audioKey = await sha256(canonical({ model: deps.ttsModel, voice: id, text: segment.text }));
@@ -380,13 +402,20 @@ async function audio(deps: NarrationDeps, runId: string, scriptKey: string, inde
   const cached = await deps.bucket.get(path);
   if (cached) return new Response(await cached.arrayBuffer(), { headers });
 
-  const response = await deps
-    .fetch(`https://api.elevenlabs.io/v1/text-to-speech/${id}?output_format=mp3_44100_128`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'xi-api-key': deps.elevenLabsKey, Accept: 'audio/mpeg' },
-      body: JSON.stringify({ text: segment.text, model_id: deps.ttsModel, language_code: 'vi' }),
-    })
-    .catch(() => null);
+  const speak = (voiceId: string) =>
+    deps
+      .fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voiceId}?output_format=mp3_44100_128`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'xi-api-key': deps.elevenLabsKey ?? '', Accept: 'audio/mpeg' },
+        body: JSON.stringify({ text: segment.text, model_id: deps.ttsModel, language_code: 'vi' }),
+      })
+      .catch(() => null);
+  let response = await speak(id);
+  // A preset agent voice ElevenLabs refuses (removed, not in this plan): try the narrator's once.
+  if (response && [400, 404, 422].includes(response.status) && voice !== narrator) {
+    const fallback = await voiceId(deps, narrator);
+    if (fallback && fallback !== id) response = await speak(fallback);
+  }
   if (!response) return fail(502, 'tts_failed', 'ElevenLabs could not be reached.');
   if (!response.ok) {
     const status = response.status === 429 ? 429 : 502;
