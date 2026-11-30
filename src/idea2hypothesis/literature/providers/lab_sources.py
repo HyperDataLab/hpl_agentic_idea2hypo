@@ -4,15 +4,16 @@
   own copy of OpenAlex data and are used as they are.
 * ``sciatlas``: SciAtlas (OpenKG). Its data licence is not stated, so, as in PaperLab, only the
   DOIs and OpenAlex ids of an answer are kept; titles, abstracts and the rest come from OpenAlex.
-* ``paperlab_corpus``: a corpus built in PaperLab, the person's chosen seed set. Its published
-  paper models give DOIs, which are looked up in OpenAlex. The whole corpus is returned once, for
-  the first query; later queries add nothing (duplicates would be merged anyway).
+* ``paperlab_corpus``: one or more corpora built in PaperLab, the person's chosen seed set.
+  Their published paper models give DOIs, which are looked up in OpenAlex. The corpora are
+  returned once, for the first query; later queries add nothing (duplicates would be merged anyway).
 """
 
 from __future__ import annotations
 
 import dataclasses
 import re
+from collections.abc import Sequence
 from typing import Any
 
 from idea2hypothesis.literature.lab import LabGateway, LabUnavailable
@@ -108,28 +109,34 @@ class SciAtlasProvider:
 class PaperLabCorpusProvider:
     name = "paperlab_corpus"
 
-    def __init__(self, gateway: LabGateway, corpus_id: str, openalex: OpenAlexProvider) -> None:
+    def __init__(
+        self, gateway: LabGateway, corpus_ids: str | Sequence[str], openalex: OpenAlexProvider
+    ) -> None:
         self._gateway = gateway
-        self._corpus_id = corpus_id
+        self._corpus_ids = (corpus_ids,) if isinstance(corpus_ids, str) else tuple(corpus_ids)
         self._openalex = openalex
         self._done = False
 
     async def search(self, query: str, *, limit: int, year_min: int = 0) -> list[Paper]:
         if self._done:
             return []
-        corpus = await self._gateway.get_json(f"/corpora/{self._corpus_id}")
-        if corpus is None:
-            raise ProviderError(f"paperlab_corpus: corpus {self._corpus_id} not found")
-        body = corpus.get("corpus", corpus) if isinstance(corpus, dict) else {}
+        # Each corpus contributes up to CORPUS_MAX_MODELS papers; a paper in several is read once.
         paper_ids: list[str] = []
-        for member in body.get("members") or []:
-            identifiers = member.get("identifiers") if isinstance(member, dict) else None
-            for pid in (identifiers or {}).get("paperIds") or []:
-                if isinstance(pid, str) and pid not in paper_ids:
-                    paper_ids.append(pid)
+        for corpus_id in self._corpus_ids:
+            corpus = await self._gateway.get_json(f"/corpora/{corpus_id}")
+            if corpus is None:
+                raise ProviderError(f"paperlab_corpus: corpus {corpus_id} not found")
+            body = corpus.get("corpus", corpus) if isinstance(corpus, dict) else {}
+            own: list[str] = []
+            for member in body.get("members") or []:
+                identifiers = member.get("identifiers") if isinstance(member, dict) else None
+                for pid in (identifiers or {}).get("paperIds") or []:
+                    if isinstance(pid, str) and pid not in own:
+                        own.append(pid)
+            paper_ids += [pid for pid in own[:CORPUS_MAX_MODELS] if pid not in paper_ids]
         dois: list[str] = []
         titles: list[str] = []
-        for pid in paper_ids[:CORPUS_MAX_MODELS]:
+        for pid in paper_ids:
             try:
                 model = await self._gateway.get_json(f"/v1/papers/{pid}/model")
             except LabUnavailable:

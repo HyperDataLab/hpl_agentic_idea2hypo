@@ -156,12 +156,12 @@ def build_literature(
     client: httpx.AsyncClient | None = None,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     gateway: LabGateway | None = None,
-    corpus_id: str = "",
+    corpus_ids: Sequence[str] = (),
 ) -> MultiSourceSearch:
     """Create the configured providers; secrets are read from the named environment variables.
 
-    The lab sources need ``gateway`` (and ``paperlab_corpus`` a ``corpus_id``); without them they
-    are left out with a log line rather than failing the run.
+    The lab sources need ``gateway`` (and ``paperlab_corpus`` at least one of ``corpus_ids``);
+    without them they are left out with a log line rather than failing the run.
     """
     http = client or httpx.AsyncClient(timeout=cfg.timeout_sec, follow_redirects=True)
     common: dict[str, Any] = {
@@ -192,10 +192,10 @@ def build_literature(
         elif name == "sciatlas" and gateway is not None:
             providers.append(SciAtlasProvider(gateway, openalex()))
         elif name == "paperlab_corpus" and gateway is not None:
-            if not corpus_id:
+            if not corpus_ids:
                 logger.warning("paperlab_corpus needs a corpus id; skipped")
                 continue
-            providers.append(PaperLabCorpusProvider(gateway, corpus_id, openalex()))
+            providers.append(PaperLabCorpusProvider(gateway, corpus_ids, openalex()))
         elif name == "semantic_scholar":
             providers.append(
                 SemanticScholarProvider(

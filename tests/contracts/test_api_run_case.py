@@ -76,3 +76,14 @@ async def test_bad_case_is_rejected(tmp_path: Path, bad: dict[str, Any]) -> None
     async with harness(tmp_path) as h:
         assert (await h.start("p-bad", case=bad)).status_code == 422
         assert h.service.store.list_run_ids() == []
+
+
+def test_sources_list_every_corpus_once() -> None:
+    from idea2hypothesis.api.schemas import RunSourcesBody
+
+    first, second = "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"
+    sources = RunSourcesBody(corpus_id=first, corpus_ids=[second, first.upper()])
+    assert sources.corpora == (first, second)
+    assert RunSourcesBody().corpora == ()
+    with pytest.raises(ValueError):
+        RunSourcesBody(corpus_ids=["not-a-uuid"])
