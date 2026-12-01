@@ -15,6 +15,8 @@ i2h-worker (worker/)                         Authorization: Bearer <ID token>; t
   │    event log (SQLite), live SSE, newest token of a follower (memory only)
   ├─ EngineContainer (Dockerfile, configs/cloudflare.yaml)
   │    FastAPI engine; one instance for every run
+  ├─ SandboxContainer (sandbox/Dockerfile), one instance per stage-2 run
+  │    runs model-written experiment code; no secrets, no internet (docs/stage2-experiments.md)
   └─ R2 bucket paper-fetch (shared with Paper Fetch Hub and PaperLab)
        i2h/runs/<engine run id>/…   run folders (mirror of the container's disk)
        papers/<doiKey>.pdf          PDFs fetched by Paper Fetch Hub (read only)
@@ -30,6 +32,7 @@ PaperLab worker (paperlab-pdf-worker): Lab KG, SciAtlas, corpora, paper models, 
 | `ELEVENLABS_API_KEY` (optional) | Worker secret; only the narration routes use it to make audio | the browser, the engine, R2 or logs |
 | `ENGINE_KEY` | Worker secret; given to the container as `I2H_SERVICE_KEY`, `I2H_CALLBACK_KEY`, `I2H_WORKER_KEY` | the browser |
 | R2 access | the Worker's R2 binding | the container (it writes run files through the Worker) |
+| none | `SandboxContainer` holds no secret: no `envVars`, `enableInternet = false`; the engine's code reaches it only through the Worker | any key, token or the person's model key |
 
 After an engine restart a run that used a person's key answers `503 LLM_KEY_REQUIRED` until the app
 sends the key again (resume or gate answer with `llm`).
@@ -47,14 +50,15 @@ project). Errors are `{ "error": code, "message": text }`.
 | GET / PATCH / DELETE | `/v1/projects/:p` | members read and edit `{name?, description?, status?}`; only the owner sends `owner_email` (a member) or deletes (`204`, runs go with it) |
 | POST | `/v1/projects/:p/members` | owner only: `{email}` of a verified-domain account → `Project` |
 | DELETE | `/v1/projects/:p/members/:email` | owner only; the owner can't be removed (`409`) → `Project` |
-| GET | `/v1/projects/:p/runs?limit=` | `{runs: [{run_id, project_id, topic, review_mode, domains, status, message, last_seq, cost_usd, created_by, created_at, updated_at}]}`, newest first; written by the Worker at start and kept in step by `GET …/runs/:r` and the run's Durable Object |
+| GET | `/v1/projects/:p/runs?limit=&kind=&parent=` | `{runs: [{run_id, project_id, kind: research|experiment, parent_run_id, hypothesis_id, topic, review_mode, domains, status, message, last_seq, cost_usd, created_by, created_at, updated_at}]}`, newest first; `kind` and `parent` (a stage-1 run id) narrow the list; written by the Worker at start and kept in step by `GET …/runs/:r` and the run's Durable Object |
 | POST | `/v1/projects/:p/runs` | `{topic, domains?, review_mode?, budget_usd?, llm: {base_url, api_key, model, role_models?: {theorist?, methodologist?, skeptic?, judge?}}, sources?: {corpus_id?, lab_kg?, sciatlas?, fulltext?}, case?: {intent: {kind: test\|compare\|explain\|explore_dataset, text (12-500)}, context? (≤4000), constraints? (≤20 × ≤500), references? (≤30 × {citation (3-500)})}}` → `201 {run_id, status}`; a malformed `case` is `400 bad_request`. `case` is optional; the Worker checks and trims it, drops empty parts and forwards it to the engine, but does not store it in D1 (the engine keeps it with the run) |
+| POST | `/v1/projects/:p/runs/:r/experiments` | `{hypothesis_id, llm}` → `201 {run_id, status}`: a stage-2 run (`kind: experiment`, docs/stage2-experiments.md) on one hypothesis of `:r`, read from R2 `i2h/runs/<engine run>/stage-08/hypotheses.json`. `409 run_not_completed` (`:r` is not `completed`), `409 not_a_research_run`, `404 hypothesis_not_found`. Its topic in the run list is the hypothesis statement |
 | GET | `/v1/projects/:p/runs/:r` | `{run_id, status, message, cost_usd, last_seq}` plus the run list record (`topic, review_mode, domains, created_by, created_at, …`); `status` is `starting`, `running`, `paused`, `awaiting_review`, `completed` or `failed` |
 | GET | `/v1/projects/:p/runs/:r/events` | `Accept: text/event-stream`: SSE from `after` / `Last-Event-ID` (`event: run-event`, `id` = `seq`; `event: run-ended` when the run is over; `: keep-alive` every 20 s). Otherwise `?after=&limit=` → `{events, last_seq}` |
 | POST | `/v1/projects/:p/runs/:r/pause`, `/cancel` | — |
 | POST | `/v1/projects/:p/runs/:r/resume` | `{llm?}` |
 | POST | `/v1/projects/:p/runs/:r/gates/:gateId` | `{option_id: approve\|drop\|reject, dropped?, note?, llm?}` |
-| GET | `/v1/projects/:p/runs/:r/artifacts/stage-NN/<file>` | a stage artifact from the mirror (JSON / Markdown) |
+| GET | `/v1/projects/:p/runs/:r/artifacts/stage-NN/<file>` | a stage artifact from the mirror (JSON / Markdown); stages 01 to 12 |
 | POST | `/v1/projects/:p/runs/:r/narration` | `{stage_key, mode: explain\|dialogue, digest (the step's content, ≤48k chars), cast?, llm?}` → `{script_key, segments: [{speaker, text}], dropped_numbers, cached, tts}`: a Vietnamese script grounded in `digest` (`worker/src/narration.ts`); cached in R2 `i2h/narration/<runId>/`, so `llm` is needed only the first time (`400 llm_required`) |
 | POST | `/v1/projects/:p/runs/:r/narration/:scriptKey/audio/:i` | `{voices?: {narrator?, <role>?}}` → `audio/mpeg` of segment `i` (ElevenLabs `ELEVENLABS_MODEL`, voice from `voices`, `AGENT_VOICES`, then `NARRATOR_VOICE`; an id or a voice name); made only when the person turns audio on, stored in R2 as `i2h/narration/<runId>/<stage>/<mode>/<voiceId>/<NN>-<speaker>-<hash>.mp3` and reused. `503 tts_not_configured` without the `ELEVENLABS_API_KEY` secret. Nothing is made unless the person asks |
 
@@ -76,6 +80,7 @@ from `model` makes the debate judge independent (`debate_record.json` `independe
 | `GET /internal/runs/:engineRunId/files`, `GET\|PUT …/files/<path>` | `storage/mirror.py`; `PUT` carries `X-Content-SHA256`, checked |
 | `POST /internal/runs/:r/lab/v1/kg/search`, `…/v1/sciatlas/search`, `GET …/corpora/:id`, `GET …/v1/papers/:id/model` | `literature/providers/lab_sources.py`, forwarded to PaperLab with the run's newest token; `409 no_token` when nobody signed in follows the run |
 | `POST /internal/runs/:r/lab/fulltext` `{doi}` | `literature/fulltext.py`: `papers/<doiKey>.pdf` → PaperLab GROBID → TEI; 404 when the lab has no PDF |
+| `POST /internal/runs/:r/sandbox/exec` `{files, entry, timeout_s}` | stage 2: runs `python -I <entry>` in the run's `SandboxContainer` (`sandbox/server.py`) → `{exit_code, timed_out, stdout_tail, stderr_tail, output}`. At most 8 files of 200 KB with plain names, `timeout_s` 1 to 300; `400` for a bad job, `404` for an unknown run, `409 sandbox_busy`, `503 sandbox_unavailable` (no instance free: `max_instances = 2`) |
 
 ## Paper sources
 
@@ -122,4 +127,5 @@ route that names a run missing from disk fetches it back first (`RunService.loca
 * Worker: `worker/.dev.vars` with `ENGINE_KEY=<dev key>` and `ENGINE_URL=http://localhost:8080`
   (the Worker then calls that engine instead of the container), `INTERNAL_BASE_URL=http://localhost:8787/internal`;
   `npm run dev`.
-* Tests: `python -m pytest -q` (engine), `cd worker && npm test && npm run typecheck`.
+* Tests: `python -m pytest -q` (engine), `python -m pytest sandbox -q` (sandbox server; outside `testpaths`),
+  `cd worker && npm test && npm run typecheck`.

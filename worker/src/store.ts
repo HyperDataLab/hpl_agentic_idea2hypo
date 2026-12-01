@@ -27,9 +27,16 @@ export interface Project {
   updated_at: string;
 }
 
+export const RUN_KINDS = ['research', 'experiment'] as const;
+export type RunKind = (typeof RUN_KINDS)[number];
+
 export interface RunRecord {
   run_id: string;
   project_id: string;
+  /** research: stage 1 (idea to hypotheses); experiment: stage 2, one hypothesis of a parent run. */
+  kind: RunKind;
+  parent_run_id: string | null;
+  hypothesis_id: string | null;
   topic: string;
   review_mode: string;
   domains: string[];
@@ -55,6 +62,9 @@ interface ProjectRow {
 interface RunRow {
   id: string;
   project_id: string;
+  kind: RunKind;
+  parent_run_id: string | null;
+  hypothesis_id: string | null;
   topic: string;
   review_mode: string;
   domains: string;
@@ -95,6 +105,9 @@ function toRun(row: RunRow): RunRecord {
   return {
     run_id: row.id,
     project_id: row.project_id,
+    kind: row.kind,
+    parent_run_id: row.parent_run_id,
+    hypothesis_id: row.hypothesis_id,
     topic: row.topic,
     review_mode: row.review_mode,
     domains,
@@ -204,10 +217,19 @@ export class Store {
     ]);
   }
 
-  async listRuns(projectId: string, limit = 100): Promise<RunRecord[]> {
+  /** The project's runs, newest first; `kind` and `parent` (a parent run's id) narrow the list. */
+  async listRuns(
+    projectId: string,
+    limit = 100,
+    filter: { kind?: RunKind; parent?: string } = {},
+  ): Promise<RunRecord[]> {
+    const where = ['project_id = ?'];
+    const values: unknown[] = [projectId];
+    if (filter.kind) (where.push('kind = ?'), values.push(filter.kind));
+    if (filter.parent) (where.push('parent_run_id = ?'), values.push(filter.parent));
     const { results } = await this.db
-      .prepare(`SELECT * FROM runs WHERE project_id = ? ORDER BY created_at DESC, id DESC LIMIT ?`)
-      .bind(projectId, Math.max(1, Math.min(limit, 500)))
+      .prepare(`SELECT * FROM runs WHERE ${where.join(' AND ')} ORDER BY created_at DESC, id DESC LIMIT ?`)
+      .bind(...values, Math.max(1, Math.min(limit, 500)))
       .all<RunRow>();
     return results.map(toRun);
   }
@@ -225,16 +247,23 @@ export class Store {
     domains: string[];
     status: string;
     createdBy: string;
+    kind?: RunKind;
+    parentRunId?: string;
+    hypothesisId?: string;
   }): Promise<void> {
     const now = this.now();
     await this.db
       .prepare(
-        `INSERT INTO runs (id, project_id, topic, review_mode, domains, status, created_by, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO runs (id, project_id, kind, parent_run_id, hypothesis_id, topic, review_mode, domains, status,
+           created_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         run.runId,
         run.projectId,
+        run.kind ?? 'research',
+        run.parentRunId ?? null,
+        run.hypothesisId ?? null,
         run.topic,
         run.reviewMode,
         JSON.stringify(run.domains),
