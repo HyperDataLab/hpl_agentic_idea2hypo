@@ -95,6 +95,9 @@ class LiteratureConfig:
     s2_api_key_env: str = "S2_API_KEY"
     cache: bool = False
     default_year_min: int = 0
+    #: One-hop citation snowball over OpenAlex after the keyword search (stage 4).
+    snowball: bool = True
+    snowball_max_added: int = 25
 
 
 @dataclass(frozen=True)
@@ -340,6 +343,8 @@ def _parse_literature(data: Any) -> LiteratureConfig:
         s2_api_key_env=r.str("s2_api_key_env", d.s2_api_key_env),
         cache=r.bool("cache", d.cache),
         default_year_min=r.int("default_year_min", d.default_year_min, minimum=0),
+        snowball=r.bool("snowball", d.snowball),
+        snowball_max_added=r.int("snowball_max_added", d.snowball_max_added, minimum=0),
     )
     r.finish()
     return cfg

@@ -154,7 +154,7 @@ closes it before its `step.completed`. Every number and name in it comes from th
 | `scope.approved` | the scope gate approval (`full` mode only) |
 | `problem.subquestion`, `problem.risk`, `topic.evaluated` | `problem_tree.json`, `topic_evaluation.json` (the rating is also sent when it stops the run) |
 | `search.strategy`, `search.query`, `search.sources` | `search_plan.yaml`, `queries.json`, `sources.json`; `delay_ms` is `literature.inter_query_delay_sec` |
-| `literature.request`, `literature.batch`, `literature.collected` | `search_meta.json` per-query hits and totals; expansion queries have no cell, so `literature.collected.expansion` gives their count and hits |
+| `literature.request`, `literature.batch`, `literature.collected` | `search_meta.json` per-query hits and totals; expansion queries have no cell, so `literature.collected.expansion` gives their count and hits; `literature.collected.snowball` is the citation snowball's stats (`search_meta.json` `snowball`, null without one) |
 | `literature.merged` | `candidates.jsonl`: one per paper found as several source records, each record with its own `citations` and `has_doi`; `kept` / `kept_record` name the record whose metadata was kept (most citations, then the longer abstract) |
 | `screen.criteria`, `screen.scored`, `screen.rejected`, `screen.kept` | `review.json`, `shortlist.jsonl` (one point per scored paper, every rejection with its reason; `decision` is `rejected`, `below_cutoff`, `unscored` or `prefiltered`; `screen.criteria.candidates` is the number of candidates) |
 | `card.extracted` | `cards/*.json` (`id` is the card id used by clusters and gaps; unknown fields are empty strings and listed in `unknown_fields`) |

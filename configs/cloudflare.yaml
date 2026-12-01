@@ -30,12 +30,15 @@ llm:
   debate_rounds: 1               # each agent answers the others once, then the judge ranks them
 
 literature:
-  sources: [openalex, semantic_scholar, arxiv]   # a run adds lab_kg, sciatlas, paperlab_corpus
+  sources: [openalex, semantic_scholar, arxiv]   # a run adds lab_kg, sciatlas
   max_results_per_query: 20
   inter_query_delay_sec: 1.0
   timeout_sec: 30
   max_retries: 3
   s2_api_key_env: S2_API_KEY
+  openalex_api_key_env: OPENALEX_API_KEY   # without it OpenAlex shares $0.10/day per IP
+  snowball: true                 # one-hop citation snowball after the keyword search
+  snowball_max_added: 25
   cache: false
 
 prompts:

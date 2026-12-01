@@ -686,6 +686,9 @@ def _content_stage4(art: ArtifactStore) -> StepEvents:
                 "collected_at": meta.get("ts"),
                 "per_source": meta.get("per_source", {}),
                 "errors": meta.get("errors", []),
+                # Citation snowball of stage 4 (seeds, requests, added, min_links, errors);
+                # null for runs without one.
+                "snowball": meta.get("snowball"),
             },
         )
     )

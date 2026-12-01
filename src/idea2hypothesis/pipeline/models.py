@@ -12,6 +12,7 @@ from idea2hypothesis.config import Config
 from idea2hypothesis.literature.corpus import CorpusPort
 from idea2hypothesis.literature.fulltext import FulltextPort
 from idea2hypothesis.literature.models import LiteraturePort
+from idea2hypothesis.literature.snowball import CitationGraphPort
 from idea2hypothesis.llm.models import LLMPort
 from idea2hypothesis.pipeline.control import RunControl
 from idea2hypothesis.pipeline.ports import EventSink
@@ -149,6 +150,8 @@ class Services:
     fulltext: FulltextPort | None = None
     #: PaperLab corpora of the run, read as anchor papers in stage 4; ``None`` when none.
     corpus: CorpusPort | None = None
+    #: OpenAlex citation graph for the stage-4 snowball; ``None`` turns the snowball off.
+    citations: CitationGraphPort | None = None
     control: RunControl = field(default_factory=RunControl)
     hardware: Callable[[], HardwareProfile] | None = None
     sleep: Sleep = asyncio.sleep
@@ -183,6 +186,7 @@ class StageContext:
     role_llms: dict[str, LLMPort] = field(default_factory=dict)
     fulltext: FulltextPort | None = None
     corpus: CorpusPort | None = None
+    citations: CitationGraphPort | None = None
 
     def llm_for(self, agent: str | None) -> LLMPort:
         """The client of a stage-8 agent; the main client when the agent has none of its own."""

@@ -41,11 +41,18 @@ class SemanticScholarProvider:
         self._client = client
         self._api_key = api_key
         self._timeout = timeout
-        self._max_retries = max_retries
         self._sleep = sleep
-        interval = min_interval if min_interval is not None else (0.3 if api_key else 1.5)
+        # With a key S2 allows 1 request/s. Without one the run shares S2's public pool, which
+        # throttles cloud addresses almost always: one try per query, and the first 429 stops S2
+        # for the rest of the run (30 min) instead of three retries on every query.
+        self._max_retries = max_retries if api_key else 1
+        interval = min_interval if min_interval is not None else (1.1 if api_key else 1.5)
         self._spacer = RateSpacer(interval, sleep)
-        self.breaker = breaker or CircuitBreaker("semantic_scholar")
+        self.breaker = breaker or (
+            CircuitBreaker("semantic_scholar")
+            if api_key
+            else CircuitBreaker("semantic_scholar", threshold=1, cooldown_sec=1800.0)
+        )
 
     async def search(self, query: str, *, limit: int, year_min: int = 0) -> list[Paper]:
         params: dict[str, Any] = {
@@ -58,19 +65,26 @@ class SemanticScholarProvider:
         headers = {"Accept": "application/json"}
         if self._api_key:
             headers["x-api-key"] = self._api_key
-        response = await request_with_retry(
-            self._client,
-            "GET",
-            BASE_URL,
-            provider=self.name,
-            params=params,
-            headers=headers,
-            max_retries=self._max_retries,
-            timeout=self._timeout,
-            breaker=self.breaker,
-            spacer=self._spacer,
-            sleep=self._sleep,
-        )
+        try:
+            response = await request_with_retry(
+                self._client,
+                "GET",
+                BASE_URL,
+                provider=self.name,
+                params=params,
+                headers=headers,
+                max_retries=self._max_retries,
+                timeout=self._timeout,
+                breaker=self.breaker,
+                spacer=self._spacer,
+                sleep=self._sleep,
+            )
+        except ProviderError as exc:
+            if self._api_key:
+                raise
+            raise ProviderError(
+                f"{exc} (no API key: set S2_API_KEY for a quota of its own)"
+            ) from exc
         try:
             data = response.json().get("data", [])
         except ValueError as exc:

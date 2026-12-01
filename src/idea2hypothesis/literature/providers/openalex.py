@@ -29,7 +29,7 @@ BASE_URL = "https://api.openalex.org/works"
 MAX_PER_REQUEST = 50
 _SELECT = (
     "id,title,authorships,publication_year,primary_location,"
-    "cited_by_count,doi,ids,abstract_inverted_index,type"
+    "cited_by_count,doi,ids,abstract_inverted_index,type,referenced_works"
 )
 
 
@@ -64,6 +64,20 @@ class OpenAlexProvider:
         if year_min > 0:
             params["filter"] = f"from_publication_date:{year_min}-01-01"
         return await self._works(params)
+
+    async def citing(self, work_id: str, *, limit: int = 25) -> list[Paper]:
+        """The most-cited works that cite ``work_id`` (forward citations, one request)."""
+        short = work_id.rsplit("/", 1)[-1]
+        if not re.fullmatch(r"W\d+", short):
+            return []
+        return await self._works(
+            {
+                "filter": f"cites:{short}",
+                "sort": "cited_by_count:desc",
+                "per_page": str(min(limit, MAX_PER_REQUEST)),
+                "select": _SELECT,
+            }
+        )
 
     async def lookup(
         self, *, openalex_ids: Sequence[str] = (), dois: Sequence[str] = ()
@@ -167,4 +181,7 @@ def parse_work(item: dict[str, Any]) -> Paper:
         arxiv_id=arxiv_id,
         url=url,
         source_records=(record,),
+        references=tuple(
+            r.rsplit("/", 1)[-1] for r in item.get("referenced_works") or [] if isinstance(r, str)
+        ),
     )

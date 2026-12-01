@@ -116,6 +116,9 @@ class Paper:
     url: str = ""
     source_records: tuple[SourceRecord, ...] = ()
     bib_key: str = ""
+    #: OpenAlex ids (``W123``) this work cites, when the source listed them; used by the
+    #: citation snowball of stage 4 and never serialised.
+    references: tuple[str, ...] = field(default=(), compare=False, repr=False)
 
     @property
     def providers(self) -> tuple[str, ...]:

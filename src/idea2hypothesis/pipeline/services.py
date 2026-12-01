@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from idea2hypothesis.config import Config
 from idea2hypothesis.literature.models import LiteraturePort
-from idea2hypothesis.literature.search import build_literature
+from idea2hypothesis.literature.search import build_literature, build_openalex
 from idea2hypothesis.llm.factory import build_llm, build_reviewer
 from idea2hypothesis.llm.models import LLMPort
 from idea2hypothesis.memory.ideation import IdeationMemory
@@ -44,4 +44,10 @@ def build_services(
         events=events,
         reviewer=reviewer if reviewer is not None else build_reviewer(config),
         memory=memory,
+        # Real runs only: an injected literature port means a test or a custom source.
+        citations=(
+            build_openalex(config.literature)
+            if config.literature.snowball and literature is None
+            else None
+        ),
     )
