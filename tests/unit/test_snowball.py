@@ -127,3 +127,31 @@ def test_s2_without_key_tries_once() -> None:
     assert provider._max_retries == 1
     keyed = SemanticScholarProvider(httpx.AsyncClient(), api_key="k", max_retries=3)
     assert keyed._max_retries == 3
+
+
+async def test_pipeline_snowball_reaches_screening(tmp_path) -> None:
+    """Stage 4 adds a central paper with no keyword overlap; stage 5 screens it anyway."""
+    import dataclasses
+
+    from idea2hypothesis.pipeline.runner import run_pipeline
+    from tests.conftest import make_services, request
+
+    classic = _paper("W9001", "Zebra xylophone quandaries", cites=7000)
+    seeds = {f"W{1000 + i}": _paper(f"W{1000 + i}", f"seed {i}", ["W9001"]) for i in range(1, 13)}
+    graph = FakeGraph({**seeds, "W9001": classic}, {})
+    services = dataclasses.replace(
+        make_services(tmp_path, review={"mode": "auto"}), citations=graph
+    )
+    result = await run_pipeline(request(), services)
+    art = services.store.artifacts(result.run_id)
+
+    meta = art.read_json(4, "search_meta.json")
+    assert meta["snowball"]["added"] == 1 and not meta["snowball"]["errors"]
+    rows = {r["title"]: r for r in art.read_jsonl(4, "candidates.jsonl")}
+    assert rows[classic.title]["graph"]["origin"] == "backward"
+    assert rows[classic.title]["graph"]["central"] is True
+    assert meta["unique"] == len(rows)
+    review = art.read_json(5, "review.json")
+    decision = next(d for d in review["decisions"] if d["title"] == classic.title)
+    assert decision["decision"] != "prefiltered"
+    assert review["summary"]["snowballed_screened"] == 1

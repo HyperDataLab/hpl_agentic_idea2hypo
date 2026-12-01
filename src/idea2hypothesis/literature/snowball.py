@@ -3,7 +3,8 @@
 Keyword queries rank by text match, so a paper that the field's work keeps citing can be absent
 when its title uses other words. Following Wohlin's snowballing (backward: the seeds' reference
 lists; forward: works citing the seeds) and the seed-link ranking of citation-mapping tools
-(Connected Papers, Litmaps, CitationGecko), every work is scored by its links to a seed set:
+(Connected Papers, Litmaps: co-citation plus bibliographic coupling), every work is scored by its
+links to a seed set:
 
 * ``cited_by_seeds``: how many seeds cite it (co-citation by the seed set, backward);
 * ``cites_seeds``: how many seeds it cites (bibliographic coupling with the seed set, forward).
@@ -35,6 +36,7 @@ MAX_SEEDS = 30
 MIN_SEEDS = 5
 FORWARD_SEEDS = 8
 FORWARD_PER_SEED = 25
+LOOKUP_SLICE = 50
 
 
 class CitationGraphPort(Protocol):
@@ -203,17 +205,25 @@ async def snowball(
         if wid not in in_pool and not info.seed and info.seed_links >= result.min_links
     ]
     known = {wid: p for wid, p in citing.items()}
-    central.sort(
-        key=lambda w: (
-            result.graph[w].seed_links,
-            known[w].citation_count if w in known else 0,
-        ),
+    central.sort(key=lambda w: result.graph[w].seed_links, reverse=True)
+    # Metadata (and so citation counts) for the best-linked slice first: one request of 50.
+    to_fetch = [w for w in central if w not in known][:LOOKUP_SLICE]
+    if to_fetch:
+        try:
+            for paper in await openalex.lookup(openalex_ids=to_fetch):
+                known[openalex_id(paper)] = paper
+            result.stats["requests"] += math.ceil(len(to_fetch) / 50)
+        except ProviderError as exc:
+            result.errors.append(f"metadata lookup: {exc}")
+    ranked = sorted(
+        (w for w in central if w in known and known[w].title.strip()),
+        key=lambda w: (result.graph[w].seed_links, known[w].citation_count),
         reverse=True,
     )
     # Citing works are mostly recent and little cited; backward finds are the central classics.
     chosen: list[str] = []
     forward_room = max_added // 3
-    for wid in central:
+    for wid in ranked:
         if len(chosen) >= max_added:
             break
         info = result.graph[wid]
@@ -222,21 +232,10 @@ async def snowball(
                 continue
             forward_room -= 1
         chosen.append(wid)
-    to_fetch = [w for w in chosen if w not in known]
-    if to_fetch:
-        try:
-            for paper in await openalex.lookup(openalex_ids=to_fetch):
-                known[openalex_id(paper)] = paper
-            result.stats["requests"] += math.ceil(len(to_fetch) / 50)
-        except ProviderError as exc:
-            result.errors.append(f"metadata lookup: {exc}")
     for wid in chosen:
-        paper = known.get(wid)
-        if paper is None or not paper.title.strip():
-            continue
         info = result.graph[wid]
         info.origin = "backward" if info.cited_by_seeds >= info.cites_seeds else "forward"
-        result.added.append(paper)
+        result.added.append(known[wid])
     result.stats.update(
         candidates_outside_pool=len(central),
         added=len(result.added),
