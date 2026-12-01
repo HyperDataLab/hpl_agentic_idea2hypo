@@ -11,7 +11,8 @@
 // The person's LLM key comes in `llm` like a run start and is never stored, hashed into a key or logged.
 // Cache (R2, outside the run folder the engine mirrors):
 //   i2h/narration/<runId>/<scriptKey>.json   script; key = hash of mode, stage, digest and prompt version
-//   i2h/narration/audio/<audioKey>.mp3       one segment; key = hash of model, voice and text
+//   i2h/narration/<runId>/<stage>/<mode>/<voiceId>/<NN>-<speaker>-<hash>.mp3   one line, made only when the
+//                                            person turns audio on; hash = model, voice and text
 //   i2h/narration/voices/<name>.txt          a voice name resolved to its ElevenLabs id
 import type { Bucket } from './app';
 
@@ -396,11 +397,20 @@ async function audio(deps: NarrationDeps, runId: string, scriptKey: string, inde
   const id = (await voiceId(deps, voice)) ?? (voice === narrator ? null : await voiceId(deps, narrator));
   if (!id) return fail(422, 'voice_not_found', `ElevenLabs has no voice "${voice}" in this account.`);
 
-  const audioKey = await sha256(canonical({ model: deps.ttsModel, voice: id, text: segment.text }));
-  const path = `i2h/narration/audio/${audioKey}.mp3`;
-  const headers = { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'private, max-age=86400', 'X-Voice-Id': id };
-  const cached = await deps.bucket.get(path);
-  if (cached) return new Response(await cached.arrayBuffer(), { headers });
+  // Named so a person can find a line in the bucket: run, step, style, voice, line number, then a short hash of
+  // the model and text (a rewritten line gets a new file).
+  const line = String(index + 1).padStart(2, '0');
+  const pathFor = async (voiceId: string) => {
+    const hash = (await sha256(canonical({ model: deps.ttsModel, voice: voiceId, text: segment.text }))).slice(0, 12);
+    return `i2h/narration/${runId}/${script.stage_key}/${script.mode}/${voiceId}/${line}-${segment.speaker}-${hash}.mp3`;
+  };
+  const headers = (voiceId: string) => ({
+    'Content-Type': 'audio/mpeg',
+    'Cache-Control': 'private, max-age=86400',
+    'X-Voice-Id': voiceId,
+  });
+  const cached = await deps.bucket.get(await pathFor(id));
+  if (cached) return new Response(await cached.arrayBuffer(), { headers: headers(id) });
 
   const speak = (voiceId: string) =>
     deps
@@ -410,11 +420,17 @@ async function audio(deps: NarrationDeps, runId: string, scriptKey: string, inde
         body: JSON.stringify({ text: segment.text, model_id: deps.ttsModel, language_code: 'vi' }),
       })
       .catch(() => null);
+  let used = id;
   let response = await speak(id);
   // A preset agent voice ElevenLabs refuses (removed, not in this plan): try the narrator's once.
   if (response && [400, 404, 422].includes(response.status) && voice !== narrator) {
     const fallback = await voiceId(deps, narrator);
-    if (fallback && fallback !== id) response = await speak(fallback);
+    if (fallback && fallback !== id) {
+      const kept = await deps.bucket.get(await pathFor(fallback));
+      if (kept) return new Response(await kept.arrayBuffer(), { headers: headers(fallback) });
+      used = fallback;
+      response = await speak(fallback);
+    }
   }
   if (!response) return fail(502, 'tts_failed', 'ElevenLabs could not be reached.');
   if (!response.ok) {
@@ -422,8 +438,11 @@ async function audio(deps: NarrationDeps, runId: string, scriptKey: string, inde
     return fail(status, 'tts_failed', `ElevenLabs answered ${response.status}.`);
   }
   const bytes = await response.arrayBuffer();
-  await deps.bucket.put(path, bytes, { httpMetadata: { contentType: 'audio/mpeg' } });
-  return new Response(bytes, { headers });
+  await deps.bucket.put(await pathFor(used), bytes, {
+    httpMetadata: { contentType: 'audio/mpeg' },
+    customMetadata: { run: runId, stage: script.stage_key, mode: script.mode, speaker: segment.speaker, model: deps.ttsModel },
+  });
+  return new Response(bytes, { headers: headers(used) });
 }
 
 /** `rest` is what follows `/runs/:r/narration`. */

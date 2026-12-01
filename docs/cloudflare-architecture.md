@@ -56,7 +56,7 @@ project). Errors are `{ "error": code, "message": text }`.
 | POST | `/v1/projects/:p/runs/:r/gates/:gateId` | `{option_id: approve\|drop\|reject, dropped?, note?, llm?}` |
 | GET | `/v1/projects/:p/runs/:r/artifacts/stage-NN/<file>` | a stage artifact from the mirror (JSON / Markdown) |
 | POST | `/v1/projects/:p/runs/:r/narration` | `{stage_key, mode: explain\|dialogue, digest (the step's content, ≤48k chars), cast?, llm?}` → `{script_key, segments: [{speaker, text}], dropped_numbers, cached, tts}`: a Vietnamese script grounded in `digest` (`worker/src/narration.ts`); cached in R2 `i2h/narration/<runId>/`, so `llm` is needed only the first time (`400 llm_required`) |
-| POST | `/v1/projects/:p/runs/:r/narration/:scriptKey/audio/:i` | `{voices?: {narrator?, <role>?}}` → `audio/mpeg` of segment `i` (ElevenLabs `ELEVENLABS_MODEL`, voice from `voices`, `AGENT_VOICES`, then `NARRATOR_VOICE`; an id or a voice name); cached in R2 `i2h/narration/audio/`. `503 tts_not_configured` without the `ELEVENLABS_API_KEY` secret. Nothing is made unless the person asks |
+| POST | `/v1/projects/:p/runs/:r/narration/:scriptKey/audio/:i` | `{voices?: {narrator?, <role>?}}` → `audio/mpeg` of segment `i` (ElevenLabs `ELEVENLABS_MODEL`, voice from `voices`, `AGENT_VOICES`, then `NARRATOR_VOICE`; an id or a voice name); made only when the person turns audio on, stored in R2 as `i2h/narration/<runId>/<stage>/<mode>/<voiceId>/<NN>-<speaker>-<hash>.mp3` and reused. `503 tts_not_configured` without the `ELEVENLABS_API_KEY` secret. Nothing is made unless the person asks |
 
 An event is `{seq, run_id, ts, type, stage_key?, actor?, payload}`: the engine's Platform event
 (`docs/platform-integration.md`) with `source_seq` as `seq`, the shape the run studio's
