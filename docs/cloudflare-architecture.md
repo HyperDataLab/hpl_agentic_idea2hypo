@@ -84,7 +84,7 @@ from `model` makes the debate judge independent (`debate_record.json` `independe
 | OpenAlex, Semantic Scholar, arXiv | as before | configured in `literature.sources` |
 | `lab_kg` | the lab KG's own OpenAlex copy | `sources.lab_kg` |
 | `sciatlas` | **ids only**, records from OpenAlex | SciAtlas's licence is not stated; as in PaperLab, nothing else of its answer is kept |
-| `paperlab_corpus` | the corpus members' published paper models → DOIs → OpenAlex | `sources.corpus_id`; returned once, for the first query |
+| PaperLab corpora (anchors, not a search source) | members resolved in OpenAlex by DOI / OpenAlex id; read in full text in stage 6 from `/v1/papers/sha256-<hex>/model` | `sources.corpus_id` / `corpus_ids`; turns full text on; `anchors.jsonl` and `search_meta.json` `anchors` |
 | full text (stage 6) | GROBID TEI of PDFs Paper Fetch Hub stored | `sources.fulltext`; cards say `evidence_scope: "full_text"`; `knowledge_meta.json` lists `fulltext_missing_dois` to queue in Paper Fetch Hub, then redo stage 6 |
 
 A lab source that fails (no token, quota, KG not configured) is recorded per source in

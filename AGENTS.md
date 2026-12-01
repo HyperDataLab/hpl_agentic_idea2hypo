@@ -37,7 +37,12 @@ No `utils/` package and no catch-all `_helpers.py`: helpers sit next to the comp
 * Every paper has an identity and provenance (`source_records`: provider, source id, URL, time).
 * Every card, gap and hypothesis references stored records (`card_id`, `paper_id`, `gap_id`,
   sub-question ids). Check references with `pipeline/contracts.py`.
-* Cards are abstract-level; do not claim full-text reading. Unknown fields are `null`.
+* Each card states its evidence scope: `evidence_scope` (`abstract` or `full_text`) and
+  `fulltext_source` (`paperlab_model`, `lab_pdf` or `abstract`). Never claim a reading the card
+  did not have. Unknown fields are `null`.
+* PaperLab corpora are anchor papers read in full text, not a discovery source: they join stage 4
+  as a seed set (`anchors.jsonl`, `search_meta.json` `anchors`), skip the keyword pre-filter and
+  shortlist cap but are screened against the same bars, and are read from their published models.
 * Unscored papers are excluded with a reason; they never receive default scores.
 * The novelty report is a heuristic assessment, labelled as such.
 * Hypotheses need a falsification criterion that states a concrete failing observation.

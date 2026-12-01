@@ -14,8 +14,8 @@ the entry points.
 
 * It never substitutes made-up output. If the model, a literature source or a credential is
   missing, the run fails with a clear error code; there are no template papers, scores or cards.
-* Knowledge cards are built from abstracts and say so (`evidence_scope: "abstract"`); unknown fields
-  are `null`.
+* Each knowledge card states what it was built from (`evidence_scope` `abstract` or `full_text`,
+  `fulltext_source` `paperlab_model`, `lab_pdf` or `abstract`); unknown fields are `null`.
 * The novelty report is a heuristic assessment against retrieved papers, not proof of novelty.
 * There are no experiment, code-generation or paper-writing stages. The pipeline ends at
   stage 8.

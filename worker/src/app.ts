@@ -493,7 +493,10 @@ async function mirror(deps: Deps, request: Request, engineRunId: string, path: s
 const LAB_ROUTES: [string, RegExp][] = [
   ['POST', /^\/v1\/kg\/search$/],
   ['POST', /^\/v1\/sciatlas\/search$/],
+  // A PaperLab corpus: the document store first (204 when it has none), then the legacy R2 store.
+  ['GET', /^\/v1\/data\/corpora\/[0-9a-f-]{36}$/i],
   ['GET', /^\/corpora\/[0-9a-f-]{36}$/i],
+  // A published paper model (full text), keyed `sha256-<hex>` of its PDF or by its local id.
   ['GET', /^\/v1\/papers\/[A-Za-z0-9-]{1,80}\/model$/],
 ];
 

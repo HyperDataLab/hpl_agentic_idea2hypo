@@ -1,7 +1,12 @@
 """Stage 6 - KNOWLEDGE_EXTRACT: one evidence card per shortlisted paper.
 
-A card is built from the paper's full text when the lab holds its PDF (``evidence_scope``
-``full_text``), otherwise from the abstract (``abstract``).
+Each card states its evidence scope (``evidence_scope``: ``full_text`` or ``abstract``) and where
+the text came from (``fulltext_source``). Reading order per shortlisted paper:
+
+1. ``paperlab_model``: the paper model PaperLab published for the file of an anchor paper
+   (the run's PaperLab corpora; SHA-256 from stage 4's ``anchors.jsonl``);
+2. ``lab_pdf``: the PDF Paper Fetch Hub stored for its DOI, read by GROBID;
+3. ``abstract``: the abstract.
 """
 
 from __future__ import annotations
@@ -13,11 +18,15 @@ from idea2hypothesis.literature.providers.http import ProviderError
 from idea2hypothesis.pipeline.contracts import CARD_FIELDS, Findings, card_id_for
 from idea2hypothesis.pipeline.models import StageContext
 from idea2hypothesis.stages.base import StageFailure, compact_json, gather_limited, request_json
+from idea2hypothesis.stages.literature_collect import read_anchors
 from idea2hypothesis.storage.runs import utc_now
 
 STAGE = 6
 EVIDENCE_SCOPE = "abstract"
 FULLTEXT_SCOPE = "full_text"
+MODEL_SOURCE = "paperlab_model"
+PDF_SOURCE = "lab_pdf"
+FULLTEXT_SOURCES = (MODEL_SOURCE, PDF_SOURCE, EVIDENCE_SCOPE)
 
 
 def check_card_fields(data: Any) -> Findings:
@@ -42,7 +51,8 @@ def render_card_markdown(card: dict[str, Any]) -> str:
     ]
     lines += [
         f"- Cite key: `{card['cite_key']}`",
-        f"- Evidence scope: {card['evidence_scope']}",
+        f"- Evidence scope: {card['evidence_scope']}"
+        + (f" ({card['fulltext_source']})" if card.get("fulltext_source") else ""),
         "",
     ]
     for key in CARD_FIELDS:
@@ -50,38 +60,59 @@ def render_card_markdown(card: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-async def _fulltexts(
-    ctx: StageContext, shortlist: list[dict[str, Any]]
-) -> tuple[dict[str, FullText], list[str], list[str]]:
-    """Full text per paper id, DOIs the lab has no PDF for, and fetch errors (never fatal)."""
+class _Fulltexts:
+    """Full text per paper id with its source, and what could not be read (never fatal)."""
+
+    def __init__(self) -> None:
+        self.found: dict[str, tuple[FullText, str]] = {}
+        self.missing_dois: list[str] = []
+        self.missing_models: list[str] = []
+        self.errors: list[str] = []
+
+
+async def _fulltexts(ctx: StageContext, shortlist: list[dict[str, Any]]) -> _Fulltexts:
+    out = _Fulltexts()
     port = ctx.fulltext
     if port is None:
-        return {}, [], []
-    found: dict[str, FullText] = {}
-    missing: list[str] = []
-    errors: list[str] = []
+        return out
+    anchors = read_anchors(ctx.artifacts)
 
     async def one(paper: dict[str, Any]) -> None:
+        pid = str(paper["paper_id"])
+        await ctx.safe_point()
+        hashes = (anchors.get(pid) or {}).get("sha256") or []
+        for sha in hashes:
+            try:
+                text = await port.fetch_model(sha)
+            except ProviderError as exc:
+                out.errors.append(f"{pid} (PaperLab model): {exc}")
+                continue
+            if text is not None:
+                out.found[pid] = (text, MODEL_SOURCE)
+                return
+        if hashes:
+            out.missing_models.append(pid)
         doi = str(paper.get("doi") or "").strip()
         if not doi:
             return
-        await ctx.safe_point()
         try:
             text = await port.fetch(doi)
         except ProviderError as exc:
-            errors.append(f"{doi}: {exc}")
+            out.errors.append(f"{doi}: {exc}")
             return
         if text is None:
-            missing.append(doi)
+            out.missing_dois.append(doi)
         else:
-            found[str(paper["paper_id"])] = text
+            out.found[pid] = (text, PDF_SOURCE)
 
     await gather_limited([lambda p=p: one(p) for p in shortlist], ctx.config.runtime.concurrency)
-    return found, sorted(missing), errors
+    out.missing_dois.sort()
+    out.missing_models.sort()
+    return out
 
 
 async def _extract(
-    ctx: StageContext, paper: dict[str, Any], full: FullText | None = None
+    ctx: StageContext, paper: dict[str, Any], full: tuple[FullText, str] | None = None
 ) -> dict[str, Any]:
     authors = [a.get("name", "") for a in paper.get("authors", [])[:5] if isinstance(a, dict)]
     view: dict[str, Any] = {
@@ -90,12 +121,12 @@ async def _extract(
         "authors": authors,
         "year": paper.get("year") or None,
         "venue": paper.get("venue") or None,
-        "abstract": paper.get("abstract", "") or (full.abstract if full else ""),
+        "abstract": paper.get("abstract", "") or (full[0].abstract if full else ""),
     }
-    template, scope = "knowledge_extract", EVIDENCE_SCOPE
+    template, scope, source = "knowledge_extract", EVIDENCE_SCOPE, EVIDENCE_SCOPE
     if full is not None:
-        view["sections"] = full.excerpt()
-        template, scope = "knowledge_extract_fulltext", FULLTEXT_SCOPE
+        view["sections"] = full[0].excerpt()
+        template, scope, source = "knowledge_extract_fulltext", FULLTEXT_SCOPE, full[1]
     prompt = ctx.prompts.render(template, topic=ctx.topic, paper_json=compact_json(view))
     data, _ = await request_json(
         ctx, prompt, label=f"knowledge_extract {paper['paper_id']}", validate=check_card_fields
@@ -112,6 +143,7 @@ async def _extract(
         "arxiv_id": paper.get("arxiv_id") or None,
         "url": paper.get("url") or None,
         "evidence_scope": scope,
+        "fulltext_source": source,
         **{k: (data[k].strip() or None) if isinstance(data[k], str) else None for k in CARD_FIELDS},
         "generated_at": utc_now(),
     }
@@ -125,7 +157,8 @@ async def run(ctx: StageContext) -> list[str]:
     shortlist = ctx.artifacts.read_jsonl(5, "shortlist.jsonl")
     if not shortlist:
         raise StageFailure("EMPTY_SHORTLIST", "stage 6 needs a non-empty shortlist")
-    fulltexts, missing_dois, fulltext_errors = await _fulltexts(ctx, shortlist)
+    read = await _fulltexts(ctx, shortlist)
+    fulltexts = read.found
     skipped: list[dict[str, str]] = []
     papers: list[dict[str, Any]] = []
     for paper in shortlist:
@@ -176,14 +209,26 @@ async def run(ctx: StageContext) -> list[str]:
                 c["evidence_scope"] == FULLTEXT_SCOPE for c in cards
             ) else EVIDENCE_SCOPE,
             "full_text_cards": sum(1 for c in cards if c["evidence_scope"] == FULLTEXT_SCOPE),
+            "fulltext_sources": {
+                name: sum(1 for c in cards if _source(c) == name) for name in FULLTEXT_SOURCES
+            },
             # DOIs the lab has no PDF for: queue them in Paper Fetch Hub, then redo stage 6.
-            "fulltext_missing_dois": missing_dois,
-            "fulltext_errors": fulltext_errors,
+            "fulltext_missing_dois": read.missing_dois,
+            # Anchor papers with a file hash but no published PaperLab model: publish, then redo.
+            "fulltext_missing_models": read.missing_models,
+            "fulltext_errors": read.errors,
             "skipped": skipped,
             "generated_at": utc_now(),
         },
     )  # fmt: skip
     warnings = [f"{s['paper_id']}: {s['reason']}" for s in skipped]
-    if fulltext_errors:
-        warnings.append(f"full text unavailable for {len(fulltext_errors)} papers; abstracts used")
+    if read.errors:
+        warnings.append(f"full text unavailable for {len(read.errors)} papers; abstracts used")
     return warnings
+
+
+def _source(card: dict[str, Any]) -> str:
+    """Where a card's text came from (cards from before ``fulltext_source`` by their scope)."""
+    if card.get("fulltext_source"):
+        return str(card["fulltext_source"])
+    return PDF_SOURCE if card.get("evidence_scope") == FULLTEXT_SCOPE else EVIDENCE_SCOPE

@@ -37,9 +37,10 @@ from idea2hypothesis.api.webhooks import (
     validate_callback_url,
 )
 from idea2hypothesis.config import Config, LLMConfig
+from idea2hypothesis.literature.corpus import GatewayCorpora
 from idea2hypothesis.literature.fulltext import GatewayFulltext
 from idea2hypothesis.literature.lab import LabGateway
-from idea2hypothesis.literature.search import build_literature
+from idea2hypothesis.literature.search import build_literature, build_openalex
 from idea2hypothesis.llm.factory import build_llm
 from idea2hypothesis.llm.models import LLMConfigError
 from idea2hypothesis.llm.run_settings import (
@@ -207,11 +208,15 @@ class RunService:
     def _with_sources(
         self, services: Services, gateway_id: str, sources: RunSourcesBody
     ) -> Services:
-        """Lab literature sources and full text, bound to this run's Worker routes.
+        """Lab literature sources, PaperLab corpora and full text, bound to this run's Worker.
 
-        ``gateway_id`` is the id the Worker knows the run by (its ``platform_run_id``).
+        ``gateway_id`` is the id the Worker knows the run by (its ``platform_run_id``). Corpora
+        are not searched: they are read as anchor papers in stage 4 and in full text in stage 6,
+        so picking one turns full text on.
         """
-        if not (sources.corpora or sources.lab_kg or sources.sciatlas or sources.fulltext):
+        corpora = sources.corpora
+        fulltext = sources.fulltext or bool(corpora)
+        if not (corpora or sources.lab_kg or sources.sciatlas or fulltext):
             return services
         api = self.config.api
         if not api.worker_url:
@@ -228,11 +233,7 @@ class RunService:
         )  # fmt: skip
         extra = [
             name
-            for name, wanted in (
-                ("paperlab_corpus", bool(sources.corpora)),
-                ("lab_kg", sources.lab_kg),
-                ("sciatlas", sources.sciatlas),
-            )
+            for name, wanted in (("lab_kg", sources.lab_kg), ("sciatlas", sources.sciatlas))
             if wanted
         ]
         cfg = services.config
@@ -242,16 +243,20 @@ class RunService:
         )
         config = dataclasses.replace(cfg, literature=literature_cfg)
         literature = services.literature
-        if self._injected is None and extra:
-            literature = build_literature(
-                literature_cfg, cache_root=config.cache_root, gateway=gateway,
-                corpus_ids=sources.corpora,
-            )  # fmt: skip
+        corpus = services.corpus
+        if self._injected is None:
+            if extra:
+                literature = build_literature(
+                    literature_cfg, cache_root=config.cache_root, gateway=gateway
+                )
+            if corpora:
+                corpus = GatewayCorpora(gateway, corpora, build_openalex(literature_cfg))
         return dataclasses.replace(
             services,
             config=config,
             literature=literature,
-            fulltext=GatewayFulltext(gateway) if sources.fulltext else services.fulltext,
+            corpus=corpus,
+            fulltext=GatewayFulltext(gateway) if fulltext else services.fulltext,
         )
 
     def _with_run_llm(self, body: LlmSettingsBody) -> Services:

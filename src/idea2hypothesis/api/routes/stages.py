@@ -501,6 +501,10 @@ async def update_stage5_shortlist(
     summary = review["summary"]
     summary["kept"] = len(kept)
     summary["rejected"] = sum(1 for d in review["decisions"] if d["decision"] == "rejected")
+    if isinstance(summary.get("anchors"), dict):  # runs with PaperLab anchor papers
+        summary["anchors"]["kept"] = sum(
+            1 for d in review["decisions"] if d.get("anchor") and d["decision"] == "kept"
+        )
     review["human_review"] = {"decision": "edited", "kept": sorted(kept)}
     meta["kept"] = len(kept)
     writes = {

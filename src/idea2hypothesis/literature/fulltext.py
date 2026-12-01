@@ -1,8 +1,12 @@
-"""Full text of shortlisted papers: the PDF Paper Fetch Hub stored, read by GROBID.
+"""Full text of shortlisted papers, from two lab sources.
 
-The Worker looks the DOI up in the lab's R2 bucket (``papers/{doiKey}.pdf``, written by Paper
-Fetch Hub) and returns GROBID's TEI. A DOI the lab has no PDF for is ``None``: stage 6 then reads
-the abstract, as before, and lists the DOI so it can be queued in Paper Fetch Hub.
+* A paper model PaperLab published (``GET /v1/papers/sha256-<hex>/model``, schema
+  ``paper-model-v1``) for a paper of the run's PaperLab corpora: its sections and body blocks.
+* The PDF Paper Fetch Hub stored, read by GROBID: the Worker looks the DOI up in the lab's R2
+  bucket (``papers/{doiKey}.pdf``) and returns GROBID's TEI.
+
+Either one missing is ``None``: stage 6 then reads the abstract, and lists a DOI the lab has no PDF
+for so it can be queued in Paper Fetch Hub.
 """
 
 from __future__ import annotations
@@ -10,9 +14,10 @@ from __future__ import annotations
 import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import Any, Protocol
 
 from idea2hypothesis.literature.lab import LabGateway
+from idea2hypothesis.literature.providers.http import ProviderError
 
 TEI = "{http://www.tei-c.org/ns/1.0}"
 #: Characters of body text sent to the model per paper (sections in order, then cut).
@@ -46,6 +51,52 @@ class FullText:
 class FulltextPort(Protocol):
     async def fetch(self, doi: str) -> FullText | None: ...
 
+    async def fetch_model(self, sha256: str) -> FullText | None: ...
+
+
+#: Paper model sections and blocks that are not the paper's argument.
+_SKIP_ROLES = frozenset({"title", "references"})
+_SKIP_BLOCKS = frozenset({"reference", "heading_like", "footnote"})
+
+
+def published_model_id(sha256: str) -> str:
+    """``sha256-<hex>``, the id PaperLab publishes a file's model under ('' if not a SHA-256)."""
+    match = re.fullmatch(r"(?:sha256[:-])?([0-9a-f]{64})", sha256.strip().lower())
+    return f"sha256-{match.group(1)}" if match else ""
+
+
+def parse_paper_model(model: Any) -> FullText:
+    """Abstract and sections of a PaperLab paper model (``paper-model-v1``) in reading order.
+
+    Raises ``ValueError`` for anything but ``paperlab-paper-model`` version 1.
+    """
+    if not isinstance(model, dict) or model.get("format") != "paperlab-paper-model":
+        raise ValueError("not a PaperLab paper model")
+    if model.get("schemaVersion") != 1:
+        raise ValueError(f"unsupported paper model version {model.get('schemaVersion')!r}")
+    document = model.get("document") if isinstance(model.get("document"), dict) else {}
+    metadata = document.get("metadata") if isinstance(document.get("metadata"), dict) else {}
+    texts: dict[str, list[str]] = {}
+    for block in document.get("blocks") or []:
+        if not isinstance(block, dict) or block.get("kind") in _SKIP_BLOCKS:
+            continue
+        text = re.sub(r"\s+", " ", str(block.get("text") or "")).strip()
+        if text:
+            texts.setdefault(str(block.get("sectionId")), []).append(text)
+    abstract = str(metadata.get("abstract") or "").strip()
+    sections: list[Section] = []
+    for section in document.get("sections") or []:
+        if not isinstance(section, dict) or section.get("role") in _SKIP_ROLES:
+            continue
+        body = "\n".join(texts.get(str(section.get("id")), []))
+        if not body:
+            continue
+        if section.get("role") == "abstract":
+            abstract = abstract or body
+            continue
+        sections.append(Section(heading=str(section.get("title") or ""), text=body))
+    return FullText(abstract=abstract, sections=tuple(sections))
+
 
 def _text(element: ET.Element) -> str:
     return re.sub(r"\s+", " ", "".join(element.itertext())).strip()
@@ -78,4 +129,18 @@ class GatewayFulltext:
             text = parse_tei(xml)
         except ET.ParseError:
             return None
+        return text if text.sections else None
+
+    async def fetch_model(self, sha256: str) -> FullText | None:
+        """Sections of the paper model PaperLab published for this file; ``None`` if none."""
+        model_id = published_model_id(sha256)
+        if not model_id:
+            return None
+        model = await self._gateway.get_json(f"/v1/papers/{model_id}/model")
+        if model is None:
+            return None
+        try:
+            text = parse_paper_model(model)
+        except ValueError as exc:
+            raise ProviderError(f"paper model {model_id}: {exc}") from exc
         return text if text.sections else None

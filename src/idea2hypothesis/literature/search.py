@@ -21,11 +21,7 @@ from idea2hypothesis.literature.models import Paper, SearchReport, SourceStats
 from idea2hypothesis.literature.providers.arxiv import BASE_URL as ARXIV_URL
 from idea2hypothesis.literature.providers.arxiv import ArxivProvider
 from idea2hypothesis.literature.providers.http import ProviderError
-from idea2hypothesis.literature.providers.lab_sources import (
-    LabKgProvider,
-    PaperLabCorpusProvider,
-    SciAtlasProvider,
-)
+from idea2hypothesis.literature.providers.lab_sources import LabKgProvider, SciAtlasProvider
 from idea2hypothesis.literature.providers.openalex import BASE_URL as OPENALEX_URL
 from idea2hypothesis.literature.providers.openalex import OpenAlexProvider
 from idea2hypothesis.literature.providers.semantic_scholar import BASE_URL as S2_URL
@@ -42,10 +38,9 @@ SOURCE_INFO: dict[str, tuple[str, str]] = {
         "https://paperlab-pdf-worker.hyperdatalab.workers.dev/v1/kg",
     ),
     "sciatlas": ("SciAtlas (ids, via OpenAlex)", "http://sciatlas.openkg.cn"),
-    "paperlab_corpus": ("PaperLab corpus", "https://hyperdatalab-paragraph-lab.web.app"),
 }
 #: Sources that need the run's lab gateway (the Cloudflare Worker); skipped without one.
-LAB_SOURCES = ("lab_kg", "sciatlas", "paperlab_corpus")
+LAB_SOURCES = ("lab_kg", "sciatlas")
 _MAX_STALE_SEC = 30 * 86400.0  # cached results are only a fallback when a provider fails
 
 
@@ -149,6 +144,25 @@ class MultiSourceSearch:
         return papers
 
 
+def _common(cfg: LiteratureConfig, sleep: Callable[[float], Awaitable[None]]) -> dict[str, Any]:
+    return {"timeout": cfg.timeout_sec, "max_retries": cfg.max_retries, "sleep": sleep}
+
+
+def build_openalex(
+    cfg: LiteratureConfig,
+    *,
+    client: httpx.AsyncClient | None = None,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> OpenAlexProvider:
+    """The OpenAlex client (also used to resolve PaperLab corpus members)."""
+    return OpenAlexProvider(
+        client or httpx.AsyncClient(timeout=cfg.timeout_sec, follow_redirects=True),
+        email=cfg.openalex_email,
+        api_key=os.environ.get(cfg.openalex_api_key_env, "") if cfg.openalex_api_key_env else "",
+        **_common(cfg, sleep),
+    )
+
+
 def build_literature(
     cfg: LiteratureConfig,
     *,
@@ -156,29 +170,17 @@ def build_literature(
     client: httpx.AsyncClient | None = None,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     gateway: LabGateway | None = None,
-    corpus_ids: Sequence[str] = (),
 ) -> MultiSourceSearch:
     """Create the configured providers; secrets are read from the named environment variables.
 
-    The lab sources need ``gateway`` (and ``paperlab_corpus`` at least one of ``corpus_ids``);
-    without them they are left out with a log line rather than failing the run.
+    The lab sources need ``gateway``; without it they are left out with a log line rather than
+    failing the run. PaperLab corpora are not a search source (see ``literature/corpus.py``).
     """
     http = client or httpx.AsyncClient(timeout=cfg.timeout_sec, follow_redirects=True)
-    common: dict[str, Any] = {
-        "timeout": cfg.timeout_sec,
-        "max_retries": cfg.max_retries,
-        "sleep": sleep,
-    }
+    common = _common(cfg, sleep)
 
     def openalex() -> OpenAlexProvider:
-        return OpenAlexProvider(
-            http,
-            email=cfg.openalex_email,
-            api_key=os.environ.get(cfg.openalex_api_key_env, "")
-            if cfg.openalex_api_key_env
-            else "",
-            **common,
-        )
+        return build_openalex(cfg, client=http, sleep=sleep)
 
     providers: list[Provider] = []
     for name in cfg.sources:
@@ -191,11 +193,6 @@ def build_literature(
             providers.append(LabKgProvider(gateway))
         elif name == "sciatlas" and gateway is not None:
             providers.append(SciAtlasProvider(gateway, openalex()))
-        elif name == "paperlab_corpus" and gateway is not None:
-            if not corpus_ids:
-                logger.warning("paperlab_corpus needs a corpus id; skipped")
-                continue
-            providers.append(PaperLabCorpusProvider(gateway, corpus_ids, openalex()))
         elif name == "semantic_scholar":
             providers.append(
                 SemanticScholarProvider(
