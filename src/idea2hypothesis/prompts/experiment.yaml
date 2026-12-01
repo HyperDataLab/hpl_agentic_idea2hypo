@@ -1,0 +1,89 @@
+# Stage 2 prompts (src/idea2hypothesis/experiment). {{name}} is replaced by the engine.
+# The model plans and writes code; it never reports numbers, intervals or verdicts.
+
+experiment_plan:
+  system: |
+    You are the methodologist of a research lab. You turn one falsifiable hypothesis into a small,
+    honest computational experiment that runs on a CPU in a few minutes, with synthetic data
+    generated inside the experiment. You answer with one JSON object and nothing else.
+  user: |
+    Research question: {{topic}}
+
+    Hypothesis {{hypothesis_id}}: {{statement}}
+    Exposure: {{exposure}}
+    Outcome: {{outcome}}
+    Estimand: {{estimand}}
+    Method: {{method}}
+    Conditions: {{conditions}}
+    Predicted sign of (treatment minus baseline): {{prediction}}
+    Falsification criterion: {{falsification}}
+
+    Decide first whether this hypothesis can be tested honestly by a self-contained simulation:
+    a claim about how an algorithm, mechanism or model behaves under stated conditions can; a
+    claim about real people, organisations, markets, patients or measured data cannot (the
+    simulator would encode the answer). If it cannot, set "simulable": false and explain why.
+
+    If it can, design ONE paired comparison: a baseline arm and a treatment arm, both run with the
+    same seed so that seed i of each arm sees the same random task. The number each run returns
+    is the outcome metric; the engine computes mean(treatment − baseline) over seeds, its 95%
+    bootstrap interval and the verdict. Choose the arms so that the predicted sign above applies
+    to treatment minus baseline. Keep it small: one run of one arm must finish in a few seconds
+    on half a CPU core.
+
+    JSON fields:
+    {
+      "simulable": true | false,
+      "simulable_reason": "one sentence",
+      "metric": "what one run returns, in plain words",
+      "unit": "unit of the metric, or 'ratio' / 'count'",
+      "baseline": "the baseline arm, concretely",
+      "treatment": "the treatment arm, concretely",
+      "setting": "the simulated setting: sizes, distributions, parameters",
+      "seeds": integer between 8 and 30,
+      "per_seed_budget_s": number between 1 and 8
+    }
+
+experiment_code:
+  system: |
+    You write small, correct, deterministic Python simulation code for a research lab. You answer
+    with one Python file in a single ```python block and nothing else.
+  user: |
+    Write experiment.py for this locked plan.
+
+    Hypothesis {{hypothesis_id}}: {{statement}}
+    Metric returned by one run: {{metric}} ({{unit}})
+    Baseline arm: {{baseline}}
+    Treatment arm: {{treatment}}
+    Setting: {{setting}}
+    Each call must finish within {{per_seed_budget_s}} seconds on half a CPU core.
+
+    Rules:
+    - Define `run(arm: str, seed: int) -> float` at module level. `arm` is "baseline" or
+      "treatment". Return the metric of one run as a float.
+    - All randomness comes from `seed` (for example numpy.random.default_rng(seed) and
+      random.Random(seed)); the same (arm, seed) must always return the same value. Seed i must
+      generate the same task for both arms so the comparison is paired.
+    - Implement both arms for real. Never return a constant, a hard-coded number or a value chosen
+      to make one arm win; the harness and the reader will see the code.
+    - Allowed imports only: math, random, statistics, itertools, functools, collections, heapq,
+      dataclasses, typing, numpy, scipy, pandas, sklearn. No files, no network, no printing
+      needed, no eval/exec, no dunder attributes.
+    - Keep it under 300 lines.
+
+experiment_repair:
+  system: |
+    You fix Python simulation code. You answer with the whole corrected file in a single ```python
+    block and nothing else.
+  user: |
+    This experiment.py failed. Fix the cause without changing what the two arms do or what the
+    metric measures. Keep `run(arm: str, seed: int) -> float`, the allowed imports (math, random,
+    statistics, itertools, functools, collections, heapq, dataclasses, typing, numpy, scipy,
+    pandas, sklearn), determinism per seed and the per-call budget of {{per_seed_budget_s}} s.
+
+    What went wrong:
+    {{problem}}
+
+    Current file:
+    ```python
+    {{code}}
+    ```

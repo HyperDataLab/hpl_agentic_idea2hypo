@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, Query, Request, Response, status
 from idea2hypothesis.api.schemas import (
     EventItem,
     EventsBatchResponse,
+    ExperimentCreateRequest,
     GateAnswerRequest,
     OkResponse,
     ResumeRequest,
@@ -41,6 +42,23 @@ async def start_run(
     the server's own ``X-Service-Key``.
     """
     state, created = await service.create_platform_run(req)
+    if not created:
+        response.status_code = status.HTTP_200_OK
+    return RunCreateResponse(**{k: v for k, v in state.items() if k != "last_source_seq"})
+
+
+@router.post(
+    "/experiments",
+    status_code=status.HTTP_201_CREATED,
+    response_model=RunCreateResponse,
+    summary="Start a stage-2 experiment run for one hypothesis (idempotent by platform_run_id)",
+)
+async def start_experiment(
+    req: ExperimentCreateRequest, response: Response, service: RunService = Depends(get_service)
+) -> Any:
+    """Plans a sandboxed simulation of one hypothesis; stops at the plan gate. State, events,
+    gates and control use the ``/runs/{id}`` routes."""
+    state, created = await service.create_experiment_run(req)
     if not created:
         response.status_code = status.HTTP_200_OK
     return RunCreateResponse(**{k: v for k, v in state.items() if k != "last_source_seq"})

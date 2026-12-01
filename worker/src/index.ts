@@ -9,6 +9,8 @@ export { RunObject } from './runDo';
 interface Env {
   RUN: DurableObjectNamespace;
   ENGINE: DurableObjectNamespace;
+  /** One SandboxContainer per run, for model-written experiment code (sandbox/). */
+  SANDBOX: DurableObjectNamespace;
   BUCKET: Bucket;
   /** Projects, members and run records (migrations/). */
   DB: Database;
@@ -62,6 +64,16 @@ export class EngineContainer extends Container<Env> {
   }
 }
 
+/**
+ * The sandbox for model-written experiment code (sandbox/Dockerfile), one instance per run. It gets no
+ * secrets (no envVars) and no internet; the Worker reaches it, it reaches nothing (docs/stage2-experiments.md).
+ */
+export class SandboxContainer extends Container<Env> {
+  defaultPort = 8080;
+  sleepAfter = '2m';
+  enableInternet = false;
+}
+
 const jwks = createRemoteJWKSet(new URL(SECURETOKEN_JWKS));
 function engineFetch(env: Env): Fetch {
   if (env.ENGINE_URL) {
@@ -86,6 +98,10 @@ export default {
           return (path, init) => stub.fetch(new Request(`http://run${path}`, init));
         },
         engine,
+        sandbox: (runId) => {
+          const stub = getContainer(env.SANDBOX as never, runId);
+          return (path, init) => stub.fetch(new Request(`http://sandbox${path}`, init));
+        },
         paperlab: (path, init) => fetch(`${paperlabBase}${path}`, init),
         bucket: env.BUCKET,
         engineKey: env.ENGINE_KEY,

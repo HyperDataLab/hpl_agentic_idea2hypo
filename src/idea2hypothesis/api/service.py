@@ -26,6 +26,7 @@ from idea2hypothesis.api.platform_events import (
     PlatformProjector,
 )
 from idea2hypothesis.api.schemas import (
+    ExperimentCreateRequest,
     GateAnswerRequest,
     LlmSettingsBody,
     RunCreateRequest,
@@ -37,6 +38,8 @@ from idea2hypothesis.api.webhooks import (
     validate_callback_url,
 )
 from idea2hypothesis.config import Config, LLMConfig
+from idea2hypothesis.experiment import runner as experiment
+from idea2hypothesis.experiment.sandbox import SandboxPort, build_sandbox
 from idea2hypothesis.literature.corpus import GatewayCorpora
 from idea2hypothesis.literature.fulltext import GatewayFulltext
 from idea2hypothesis.literature.lab import LabGateway
@@ -119,8 +122,15 @@ class RunService:
         llm_builder: LLMBuilder | None = None,
         mirror: RunMirror | None = None,
         lab_transport: httpx.AsyncBaseTransport | None = None,
+        sandbox_factory: Callable[[str], SandboxPort] | None = None,
     ) -> None:
         self.config = config
+        # Stage 2: where experiment code runs, per platform run id (never this container).
+        self._sandbox_factory = sandbox_factory or (
+            lambda platform_id: build_sandbox(
+                config.api.worker_url, config.api.worker_key_env, platform_id
+            )
+        )
         self._lab_transport = lab_transport
         self._injected = services
         self._services: Services | None = None
@@ -546,6 +556,8 @@ class RunService:
 
     async def answer_gate(self, run_id: str, gate_id: str, body: GateAnswerRequest) -> str:
         record = self.record(run_id)
+        if record.get("kind") == experiment.KIND:
+            return await self._answer_experiment_gate(run_id, gate_id, body)
         gate = record.get("gate")
         answers: dict[str, str] = record.get("platform_gate_answers") or {}
         if not gate or gate.get("status") != "open":
@@ -587,6 +599,9 @@ class RunService:
             and (record.get("gate") or {}).get("status") == "open"
         ):
             return "Run awaits a gate decision"
+        if record.get("kind") == experiment.KIND:
+            self.spawn(self._experiment(run_id, None).drive(run_id))
+            return "Run resumed"
         self.spawn(resume_pipeline(run_id, self.services_for_run(run_id, None)))
         return "Run resumed"
 
@@ -599,6 +614,79 @@ class RunService:
         except RunStateError as exc:
             raise _conflict("RUN_FINISHED") from exc
         return "Run cancelled"
+
+    # ------------------------------------------------------------------
+    # Stage 2: experiment runs (docs/stage2-experiments.md)
+    # ------------------------------------------------------------------
+
+    def _experiment(self, run_id: str | None, llm: LlmSettingsBody | None) -> Any:
+        services = self.services_for_run(run_id, llm)
+        return experiment.ExperimentRunner(services, self._sandbox_factory)
+
+    async def create_experiment_run(
+        self, req: ExperimentCreateRequest
+    ) -> tuple[dict[str, Any], bool]:
+        """Start (or find) the stage-2 run of ``req.platform_run_id``; it stops at the plan gate."""
+        try:
+            events_url = validate_callback_url(req.callback_url, self.config.api)
+        except CallbackRejected as exc:
+            raise ServiceError(422, str(exc)) from exc
+        async with self._create_lock:
+            existing = self.store.find_by_platform(req.platform_run_id)
+            if existing:
+                return self.state(existing), False
+            services = self.services_for_run(None, req.llm)
+            run_id = self.store.claim_platform_id(req.platform_run_id, new_run_id())
+            if self.store.exists(run_id):
+                return self.state(run_id), False
+            if req.llm is not None:
+                self._run_services[run_id] = services
+            self.store.run_dir(run_id).mkdir(parents=True, exist_ok=True)
+            self.deliveries.write_meta(
+                run_id,
+                {
+                    "platform_run_id": req.platform_run_id,
+                    "callback_url": req.callback_url,
+                    "events_url": events_url,
+                    "created_at": utc_now(),
+                },
+            )
+            experiment.create_record(
+                services,
+                run_id,
+                platform_run_id=req.platform_run_id,
+                parent_run_id=req.parent_run_id,
+                parent_engine_run_id=req.parent_engine_run_id,
+                topic=req.topic,
+                hypothesis=req.hypothesis,
+            )
+            if req.llm is not None:
+                self.store.update_run(run_id, **self._llm_record(req.llm))
+            runner = experiment.ExperimentRunner(services, self._sandbox_factory)
+            self.spawn(runner.start(run_id))
+        return self.state(run_id), True
+
+    async def _answer_experiment_gate(
+        self, run_id: str, gate_id: str, body: GateAnswerRequest
+    ) -> str:
+        record = self.record(run_id)
+        answers: dict[str, str] = record.get("platform_gate_answers") or {}
+        gate = record.get("gate") or {}
+        if gate.get("status") != "open":
+            if answers.get(gate_id) == body.option_id:
+                return "Gate already resolved"
+            raise _conflict("GATE_NOT_OPEN")
+        if gate.get("gate_id") != gate_id:
+            raise ServiceError(404, "Gate ID mismatch")
+        runner = self._experiment(run_id, body.llm)
+        try:
+            go_on = await runner.answer_plan_gate(run_id, gate_id, body.option_id, body.note or "")
+        except ValueError as exc:
+            raise ServiceError(422, str(exc)) from exc
+        self.store.update_run(run_id, platform_gate_answers={**answers, gate_id: body.option_id})
+        if go_on:
+            self.spawn(runner.drive(run_id))
+        return "Gate answer accepted"
 
     # ------------------------------------------------------------------
     # Stage API runs

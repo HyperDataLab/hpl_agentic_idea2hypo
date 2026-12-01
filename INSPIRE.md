@@ -33,8 +33,12 @@ Bedrock adapter ideas were extracted from ARC and cleaned up. Stage numbers and 
   contract; Markdown is rendered from them.
 * Crash-safe checkpointing, resume that never repeats valid work, review gates by mode.
 * HTTP API and Platform backend adapter built on the same engine; no command line interface.
-* Everything after hypothesis generation (experiments, code generation, paper writing,
-  sandboxes, external agent bridges, the website and benchmarks) is out of scope.
+* ARC's experiment stages (9 to 15) inspired the separate stage-2 experiment run
+  ([docs/stage2-experiments.md](docs/stage2-experiments.md)): a plan, generated code with a
+  repair loop, a fixed harness and a sandbox. Not taken: ARC's simulated mode, stdout metric
+  parsing, model-written statistics and forced PROCEED; here the engine computes the interval and
+  the verdict and a failed experiment stays failed. Paper writing, external agent bridges, the
+  website and benchmarks remain out of scope.
 
 The ARC license notice is preserved in [LICENSE](LICENSE). Detailed changes are listed in
 [docs/migration.md](docs/migration.md), and the changes made by KalvinKhanh before extraction

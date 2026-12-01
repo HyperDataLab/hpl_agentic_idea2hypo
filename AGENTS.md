@@ -26,6 +26,7 @@ Instructions for coding agents and humans working in this repository.
 | `src/idea2hypothesis/storage/` | run store, artifacts, checkpoints, events (filesystem) | import stages |
 | `src/idea2hypothesis/memory/` | ideation memory only | hold experiment or writing memory |
 | `src/idea2hypothesis/resources/` | read-only hardware advisory | install packages or reach other machines |
+| `src/idea2hypothesis/experiment/` | stage-2 runs: plan, model-written code, fixed harness, sandbox ports, estimate/CI/verdict | run model code in this process (only through a sandbox port), let the model set a number or a verdict |
 | `src/idea2hypothesis/api/` | HTTP, worker lifecycle, Platform mapping, webhooks | generate hypotheses itself |
 | `tools/` | `serve_api.py`, `dashboard/` | be imported by the package |
 | `tests/` | unit, integration, contract tests and fixtures | touch the network |
