@@ -13,6 +13,7 @@
 //   POST /v1/projects/:p/runs/:r/{pause|resume|cancel}
 //   POST /v1/projects/:p/runs/:r/gates/:gateId
 //   GET  /v1/projects/:p/runs/:r/artifacts/<stage-NN/...>
+//   POST /v1/projects/:p/runs/:r/narration[/:scriptKey/audio/:i]   spoken explanation of a step (narration.ts)
 // Internal routes (the engine container; X-Service-Key = ENGINE_KEY):
 //   POST /internal/runs/:r/events                  event delivery (DeliveryManager)
 //   GET|PUT /internal/runs/:engineRunId/files[/<path>]   run-file mirror in R2
@@ -20,6 +21,7 @@
 import { emailAllowed, sameSecret, NotAllowedError, type Identity } from './auth';
 import { doiKey } from './doiKey';
 import { FINISHED, type RunMeta } from './runLog';
+import { narrationRoute, type NarrationDeps } from './narration';
 import { PROJECT_STATUSES, normalEmail, type ProjectStatus, type Store } from './store';
 
 export interface StoredObject {
@@ -63,6 +65,8 @@ export interface Deps {
   newProjectId(): string;
   wait?(ms: number): Promise<void>;
   keepEngineAwake?(): void;
+  /** Spoken explanations of a run's steps (narration.ts); absent, the routes answer 404. */
+  narration?: Omit<NarrationDeps, 'bucket'>;
 }
 
 class HttpError extends Error {
@@ -438,6 +442,8 @@ async function publicRoute(deps: Deps, request: Request, parts: string[]): Promi
     return deps.run(runId)(`/stream?after=${after}`);
   }
   if (action === 'artifacts' && request.method === 'GET') return artifact(deps, meta, rest.join('/'));
+  if (action === 'narration' && deps.narration)
+    return narrationRoute({ ...deps.narration, bucket: deps.bucket }, runId, rest, request);
   if (request.method === 'POST' && (action === 'pause' || action === 'resume' || action === 'cancel'))
     return control(deps, meta, action, request);
   if (request.method === 'POST' && action === 'gates' && rest.length === 1 && rest[0])

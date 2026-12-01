@@ -25,8 +25,9 @@ PaperLab worker (paperlab-pdf-worker): Lab KG, SciAtlas, corpora, paper models, 
 
 | Secret | Where | Never |
 | --- | --- | --- |
-| The person's 9router key | the app's Settings (`localStorage`), sent with start / resume / gate; the engine keeps it in memory for the run | stored by the Worker, written to `run.json`, `config.snapshot.json`, events, R2 or logs (tests: `tests/contracts/test_api_run_llm.py`) |
+| The person's 9router key | the app's Settings (`localStorage`), sent with start / resume / gate and with a narration script request (used for that one call, never cached or hashed); the engine keeps it in memory for the run | stored by the Worker, written to `run.json`, `config.snapshot.json`, events, R2 or logs (tests: `tests/contracts/test_api_run_llm.py`) |
 | Firebase ID token | the browser; the run's Durable Object keeps the newest one in memory to call lab services for the engine | written to storage, sent to the engine |
+| `ELEVENLABS_API_KEY` (optional) | Worker secret; only the narration routes use it to make audio | the browser, the engine, R2 or logs |
 | `ENGINE_KEY` | Worker secret; given to the container as `I2H_SERVICE_KEY`, `I2H_CALLBACK_KEY`, `I2H_WORKER_KEY` | the browser |
 | R2 access | the Worker's R2 binding | the container (it writes run files through the Worker) |
 
@@ -54,6 +55,8 @@ project). Errors are `{ "error": code, "message": text }`.
 | POST | `/v1/projects/:p/runs/:r/resume` | `{llm?}` |
 | POST | `/v1/projects/:p/runs/:r/gates/:gateId` | `{option_id: approve\|drop\|reject, dropped?, note?, llm?}` |
 | GET | `/v1/projects/:p/runs/:r/artifacts/stage-NN/<file>` | a stage artifact from the mirror (JSON / Markdown) |
+| POST | `/v1/projects/:p/runs/:r/narration` | `{stage_key, mode: explain\|dialogue, digest (the step's content, ≤48k chars), cast?, llm?}` → `{script_key, segments: [{speaker, text}], dropped_numbers, cached, tts}`: a Vietnamese script grounded in `digest` (`worker/src/narration.ts`); cached in R2 `i2h/narration/<runId>/`, so `llm` is needed only the first time (`400 llm_required`) |
+| POST | `/v1/projects/:p/runs/:r/narration/:scriptKey/audio/:i` | `{voices?: {narrator?, <role>?}}` → `audio/mpeg` of segment `i` (ElevenLabs `ELEVENLABS_MODEL`, voice from `voices`, `AGENT_VOICES`, then `NARRATOR_VOICE`; an id or a voice name); cached in R2 `i2h/narration/audio/`. `503 tts_not_configured` without the `ELEVENLABS_API_KEY` secret. Nothing is made unless the person asks |
 
 An event is `{seq, run_id, ts, type, stage_key?, actor?, payload}`: the engine's Platform event
 (`docs/platform-integration.md`) with `source_seq` as `seq`, the shape the run studio's
@@ -103,7 +106,7 @@ route that names a run missing from disk fetches it back first (`RunService.loca
 3. Worker (Workers Paid plan, Docker for the image build), from `worker/`:
    `npm ci`; once, `npx wrangler d1 create i2h` and put its `database_id` in `wrangler.toml`;
    `npx wrangler d1 migrations apply i2h --remote` (again after a new migration);
-   `npx wrangler secret put ENGINE_KEY` (and `S2_API_KEY` if any), `npx wrangler deploy`.
+   `npx wrangler secret put ENGINE_KEY` (and `S2_API_KEY`, `ELEVENLABS_API_KEY` if any), `npx wrangler deploy`.
    Without Docker on the machine, deploy through GitHub Actions instead (`.github/workflows/deploy-engine.yml`):
    once, add the repository secret `CLOUDFLARE_API_TOKEN` (HyperDataLab account; Workers Scripts, Containers,
    D1 and Workers R2 Storage edit). Then, on "Deploy now", push `main` to `deploy/engine`

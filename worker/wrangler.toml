@@ -12,9 +12,17 @@ ALLOWED_ORIGINS = "https://hyperdatalab-idea2hypo.web.app,https://hyperdatalab-i
 PAPERLAB_WORKER_URL = "https://paperlab-pdf-worker.hyperdatalab.workers.dev"
 # How the engine container reaches this Worker (event delivery, run-file mirror, lab routes).
 INTERNAL_BASE_URL = "https://i2h-worker.hyperdatalab.workers.dev/internal"
+# Spoken step explanations (src/narration.ts). The model must speak Vietnamese (eleven_v3, eleven_flash_v2_5).
+ELEVENLABS_MODEL = "eleven_v3"
+# The narrator's voice: an ElevenLabs voice id, or a voice name in the account (looked up once, then cached).
+NARRATOR_VOICE = "studio-92674"
+# A voice per agent in a dialogue, {role: id or name}; a role left out speaks with the narrator's voice.
+# ElevenLabs premade voices, until the lab picks Vietnamese ones; the app's own choices override these.
+AGENT_VOICES = '{"pi":"pNInz6obpgDQGcFmaJgB","librarian":"EXAVITQu4vr4xnSDxMaL","strategist":"ErXwobaYiN019PkySvjV","theorist":"TxGEqnHWrfWFTfGW9XjX","methodologist":"MF3mGyEYCl7XYWbV9V6O","skeptic":"VR6AewLTigWG4xSOukaG","reviewer":"AZnzlk1XvdvUeBnXmlld","steward":"yoZ06aMxZJJ28mfd3POQ","interpreter":"21m00Tcm4TlvDq8ikWAM","reporter":"21m00Tcm4TlvDq8ikWAM"}'
 # Secrets (owner sets them; never [vars]):
 #   npx wrangler secret put ENGINE_KEY      random 32+ bytes, shared with the engine container
 #   npx wrangler secret put S2_API_KEY      optional, Semantic Scholar
+#   npx wrangler secret put ELEVENLABS_API_KEY   optional, audio for the step explanations
 
 # The lab's shared bucket: this Worker writes under i2h/ and reads Paper Fetch Hub's papers/.
 # Projects, members and run records. Created 2026-11-20 on the HyperDataLab account (APAC). After a new migration:

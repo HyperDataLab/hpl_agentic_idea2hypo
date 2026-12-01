@@ -23,6 +23,23 @@ interface Env {
   S2_API_KEY?: string;
   /** Local development: the engine's address (a venv or Docker on this machine) instead of the container. */
   ENGINE_URL?: string;
+  /** Optional secret: ElevenLabs key for spoken step explanations (`wrangler secret put ELEVENLABS_API_KEY`). */
+  ELEVENLABS_API_KEY?: string;
+  ELEVENLABS_MODEL?: string;
+  /** The narrator's voice (ElevenLabs id or voice name). */
+  NARRATOR_VOICE?: string;
+  /** JSON {role: voice id or name} for the agents' voices in a dialogue. */
+  AGENT_VOICES?: string;
+}
+
+function agentVoices(value: string | undefined): Record<string, string> {
+  try {
+    const parsed = JSON.parse(value ?? '{}') as unknown;
+    if (!parsed || typeof parsed !== 'object') return {};
+    return Object.fromEntries(Object.entries(parsed).filter(([, v]) => typeof v === 'string' && v)) as Record<string, string>;
+  } catch {
+    return {};
+  }
 }
 
 /** The idea2hypothesis engine (repository root Dockerfile). One instance serves every run. */
@@ -73,6 +90,13 @@ export default {
         newId: () => `run-${crypto.randomUUID()}`,
         newProjectId: () => `prj-${crypto.randomUUID()}`,
         wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+        narration: {
+          fetch: (input, init) => fetch(input, init),
+          elevenLabsKey: env.ELEVENLABS_API_KEY,
+          ttsModel: env.ELEVENLABS_MODEL || 'eleven_v3',
+          narratorVoice: env.NARRATOR_VOICE || 'studio-92674',
+          agentVoices: agentVoices(env.AGENT_VOICES),
+        },
         keepEngineAwake: () => ctx.waitUntil(engine('/api/health').catch(() => undefined)),
       },
       request,
