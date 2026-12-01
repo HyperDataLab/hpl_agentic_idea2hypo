@@ -145,6 +145,28 @@ class RunCreateRequest(BaseModel):
         return [d.strip() for d in value if d.strip()][:6]
 
 
+class ExperimentCreateRequest(BaseModel):
+    """Stage 2: test one hypothesis of a completed stage-1 run (docs/stage2-experiments.md)."""
+
+    platform_run_id: str = Field(min_length=1, max_length=128, description="New run id")
+    callback_url: str = Field(description="Webhook base URL for event delivery")
+    parent_run_id: str = Field(min_length=1, max_length=128, description="Stage-1 platform run id")
+    parent_engine_run_id: str = Field(default="", max_length=128)
+    topic: str = Field(default="", max_length=1000, description="The stage-1 research question")
+    hypothesis: dict[str, Any] = Field(description="The stage-8 hypothesis object, unchanged")
+    llm: LlmSettingsBody | None = Field(default=None, description="Run-scoped model settings")
+
+    @field_validator("hypothesis")
+    @classmethod
+    def check_hypothesis(cls, value: dict[str, Any]) -> dict[str, Any]:
+        for key in ("id", "statement", "prediction"):
+            if not isinstance(value.get(key), str) or not value[key].strip():
+                raise ValueError(f"hypothesis.{key} is required")
+        if value["prediction"].strip().replace("!=", "≠") not in ("> 0", "< 0", "≠ 0"):
+            raise ValueError("hypothesis.prediction must be > 0, < 0 or ≠ 0")
+        return value
+
+
 class RunCreateResponse(BaseModel):
     popper_run_id: str
     status: ApiStatus

@@ -37,6 +37,8 @@ from idea2hypothesis.storage.runs import RunStore
 logger = logging.getLogger(__name__)
 
 PLATFORM_FILE = "platform_events.jsonl"
+#: Core event of a stage-2 run that carries Platform envelopes (``experiment.runner.EMIT``).
+EXPERIMENT_EMIT = "exp.emit"
 HYPOTHESIZE_KEY = "r1-hypothesize"
 MAP_KEY = "map"
 _PRIVATE = ("_core_seq", "_batch")
@@ -2016,6 +2018,9 @@ def _on_gate_resolved(view: RunView, event: Event) -> list[Envelope]:
 def map_core_event(view: RunView, event: Event) -> list[Envelope]:
     """Platform envelopes for one core event (possibly none)."""
     kind = event.type
+    if kind == EXPERIMENT_EMIT:
+        # Stage-2 runs (experiment/runner.py) record ready envelopes of the frontend contract.
+        return [dict(e) for e in event.data.get("envelopes") or []]
     if kind == ev.RUN_STARTED:
         flags = view.flags
         return [
