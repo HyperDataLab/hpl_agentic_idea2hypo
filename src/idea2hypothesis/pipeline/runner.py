@@ -187,6 +187,7 @@ def build_context(
         role_llms=role_llms if role_llms is not None else dict(services.role_llms),
         fulltext=services.fulltext,
         corpus=services.corpus,
+        citations=services.citations,
     )
 
 

@@ -43,6 +43,11 @@ No `utils/` package and no catch-all `_helpers.py`: helpers sit next to the comp
 * PaperLab corpora are anchor papers read in full text, not a discovery source: they join stage 4
   as a seed set (`anchors.jsonl`, `search_meta.json` `anchors`), skip the keyword pre-filter and
   shortlist cap but are screened against the same bars, and are read from their published models.
+* Stage 4 runs a one-hop citation snowball over OpenAlex (`literature/snowball.py`): seeds are the
+  anchors plus papers hit by 2+ planned queries; candidates carry `graph` (seed links), and works
+  with enough seed links are added without the year filter. In stage 5 snowballed papers skip the
+  keyword pre-filter, and up to `CENTRAL_QUOTA` central papers that clear both bars may pass the
+  shortlist cap. A snowball failure is a warning, never a stage failure.
 * Unscored papers are excluded with a reason; they never receive default scores.
 * The novelty report is a heuristic assessment, labelled as such.
 * Hypotheses need a falsification criterion that states a concrete failing observation.

@@ -243,7 +243,9 @@ stages:
       4. RECENCY: prefer recent work for methodology, but keep foundational older papers that
          introduced techniques still in use.
       5. QUALITY FLOOR: lower quality_score for papers with no abstract, no venue or no citations
-         (they may not be real scholarly work).
+         (they may not be real scholarly work). A paper that the search's core papers cite or
+         that cites them ("cited_by_core_papers", "cites_core_papers") is real scholarly work
+         even without an abstract; judge its relevance from the title and those links.
 
       SCORES are separate from the decision. Score each paper on the anchors below first, then
       decide with the rules above. A paper that uses the topic's own terms for a problem in another

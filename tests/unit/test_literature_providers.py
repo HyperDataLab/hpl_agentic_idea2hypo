@@ -223,6 +223,7 @@ async def test_semantic_scholar_circuit_breaker_stops_requests() -> None:
 
     provider = SemanticScholarProvider(
         client_for(handler),
+        api_key="k",
         sleep=no_sleep,
         min_interval=0,
         max_retries=5,

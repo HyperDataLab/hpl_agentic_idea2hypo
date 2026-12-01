@@ -22,6 +22,7 @@ AGENT_VOICES = '{"pi":"pNInz6obpgDQGcFmaJgB","librarian":"EXAVITQu4vr4xnSDxMaL",
 # Secrets (owner sets them; never [vars]):
 #   npx wrangler secret put ENGINE_KEY      random 32+ bytes, shared with the engine container
 #   npx wrangler secret put S2_API_KEY      optional, Semantic Scholar
+#   npx wrangler secret put OPENALEX_API_KEY optional, OpenAlex (free key: openalex.org/settings/api)
 #   npx wrangler secret put ELEVENLABS_API_KEY   optional, audio for the step explanations
 
 # The lab's shared bucket: this Worker writes under i2h/ and reads Paper Fetch Hub's papers/.

@@ -3,6 +3,10 @@
 The PaperLab corpora of a run are read here as anchor papers: they join the search results before
 deduplication, are listed in ``anchors.jsonl`` (with the files' SHA-256 for stage 6), and are
 reported under ``anchors`` in ``search_meta.json``, apart from the per-search-source stats.
+
+After the keyword search, a one-hop citation snowball (``literature/snowball.py``) scores every
+candidate by its links to a seed set and adds central works the queries missed. Each candidate
+row then carries a ``graph`` entry, and ``search_meta.json`` a ``snowball`` entry.
 """
 
 from __future__ import annotations
@@ -10,10 +14,14 @@ from __future__ import annotations
 import re
 from typing import Any
 
+import httpx
+
 from idea2hypothesis.literature.citations import papers_to_bibtex
-from idea2hypothesis.literature.corpus import CorpusSeed
+from idea2hypothesis.literature.corpus import CORPUS_PROVIDER, CorpusSeed
 from idea2hypothesis.literature.dedup import deduplicate
-from idea2hypothesis.literature.models import Paper, SearchReport, SourceStats
+from idea2hypothesis.literature.models import Paper, SearchReport, SourceStats, normalise_title
+from idea2hypothesis.literature.novelty import extract_keywords
+from idea2hypothesis.literature.snowball import SnowballResult, pick_seeds, snowball
 from idea2hypothesis.pipeline.models import StageContext
 from idea2hypothesis.stages.base import StageFailure
 from idea2hypothesis.storage.artifacts import ArtifactStore
@@ -73,6 +81,7 @@ async def run(ctx: StageContext) -> list[str]:
     papers: list[Paper] = []
     per_source: dict[str, SourceStats] = {}
     per_query: dict[str, dict[str, int]] = {}
+    query_hits: dict[str, int] = {}  # planned queries per normalised title (snowball seeds)
     await ctx.progress("queries", planned=len(planned), expanded=len(extra))
     for index, query in enumerate(all_queries):
         await ctx.safe_point()
@@ -82,6 +91,9 @@ async def run(ctx: StageContext) -> list[str]:
         raw += report.raw_count
         dropped += report.dropped_without_title
         papers.extend(report.papers)
+        if index < len(planned):
+            for title in {normalise_title(p.title) for p in report.papers}:
+                query_hits[title] = query_hits.get(title, 0) + 1
         _merge_stats(per_source, report)
         per_query.update(report.per_query)
         await ctx.progress(
@@ -104,8 +116,29 @@ async def run(ctx: StageContext) -> list[str]:
     anchors = list(seed.anchors) if seed else []
 
     unique, _ = deduplicate([*papers, *anchors])
+    graph: SnowballResult | None = None
+    added: list[Paper] = []
+    snowball_failure = ""
+    if ctx.config.literature.snowball and ctx.citations is not None:
+        await ctx.safe_point()
+        anchor_ids = {
+            p.paper_id for p in unique
+            if any(r.provider == CORPUS_PROVIDER for r in p.source_records)
+        }  # fmt: skip
+        seeds = pick_seeds(unique, query_hits, anchor_ids, extract_keywords(ctx.topic))
+        try:
+            graph = await snowball(
+                unique, seeds, ctx.citations, max_added=ctx.config.literature.snowball_max_added
+            )
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            snowball_failure = f"unexpected {type(exc).__name__}; keyword results only"
+        else:
+            added = graph.added
+            await ctx.progress("snowball", **graph.stats)
+            if added:
+                unique, _ = deduplicate([*unique, *added])
     unique.sort(key=lambda p: (p.citation_count, p.year), reverse=True)
-    duplicates = raw - dropped + len(anchors) - len(unique)
+    duplicates = raw - dropped + len(anchors) + len(added) - len(unique)
     errors = [f"{n}: {e}" for n, s in per_source.items() for e in s.errors]
     anchor_rows = seed.anchor_rows(unique) if seed else []
 
@@ -127,6 +160,10 @@ async def run(ctx: StageContext) -> list[str]:
     }
     if seed is not None:
         meta["anchors"] = seed.summary(resolved=len(anchor_rows))
+    if graph is not None:
+        meta["snowball"] = {**graph.stats, "errors": list(graph.errors)}
+    elif snowball_failure:
+        meta["snowball"] = {"errors": [snowball_failure]}
 
     if seed is not None:
         ctx.artifacts.write_jsonl(STAGE, ANCHORS_FILE, anchor_rows)
@@ -138,17 +175,29 @@ async def run(ctx: StageContext) -> list[str]:
             + (f" (errors: {'; '.join(errors[:5])})" if errors else ""),
         )
 
-    ctx.artifacts.write_jsonl(STAGE, "candidates.jsonl", [p.to_dict() for p in unique])
+    ctx.artifacts.write_jsonl(STAGE, "candidates.jsonl", [_row(p, graph) for p in unique])
     ctx.artifacts.write_text(STAGE, "references.bib", papers_to_bibtex(unique))
     ctx.artifacts.write_json(STAGE, "search_meta.json", meta)
 
     warnings = [f"source error: {e}" for e in errors[:10]]
+    if graph is not None:
+        warnings += [f"citation snowball: {e}" for e in graph.errors[:5]]
+    if snowball_failure:
+        warnings.append(f"citation snowball failed: {snowball_failure}")
     if seed is not None:
         warnings += _anchor_warnings(seed, len(anchor_rows))
     failed_sources = [n for n, s in per_source.items() if s.requests and s.papers == 0 and s.errors]
     if failed_sources:
         warnings.append(f"no results from: {', '.join(sorted(failed_sources))}")
     return warnings
+
+
+def _row(paper: Paper, graph: SnowballResult | None) -> dict[str, Any]:
+    row = paper.to_dict()
+    info = graph.info(paper) if graph is not None else None
+    if info is not None and graph is not None:
+        row["graph"] = info.to_dict(graph.min_links)
+    return row
 
 
 def _anchor_warnings(seed: CorpusSeed, resolved: int) -> list[str]:
