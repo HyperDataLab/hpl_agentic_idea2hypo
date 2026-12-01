@@ -51,7 +51,7 @@ references the stage-1 run (`parent_run_id`, the platform id; `parent_engine_run
   "plan_hash": "sha256:…",            // over every field below except plan_hash
   "hypothesis_id": "H1",
   "parent_run_id": "…",
-  "report_key": "H1.time_to_target_diff",
+  "report_key": "H1.treatment_minus_baseline",
   "metric": "wall-clock seconds to reach 80% validation accuracy",
   "unit": "s",
   "arms": {
@@ -106,7 +106,7 @@ Non-finite values are recorded as `null`. The engine trusts nothing else in the 
 ```json
 {
   "schema_version": 1, "plan_hash": "sha256:…", "code_sha256": "…",
-  "hypothesis_id": "H1", "report_key": "H1.time_to_target_diff",
+  "hypothesis_id": "H1", "report_key": "H1.treatment_minus_baseline",
   "n_seeds": 12, "n_paired": 12,
   "baseline_mean": 41.0, "treatment_mean": 30.3,
   "estimate": -10.7, "ci_low": -13.1, "ci_high": -8.2, "ci_level": 0.95,
@@ -120,18 +120,22 @@ Non-finite values are recorded as `null`. The engine trusts nothing else in the 
 }
 ```
 
-Verdict rule (code, `experiment/verdict.py`): CI entirely inside the zone → `contradicted_in_simulation`;
+Verdict rule (code, `experiment/analysis.py`): CI entirely inside the zone → `contradicted_in_simulation`;
 CI entirely outside the zone → `consistent_in_simulation`; otherwise `inconclusive`. Fewer than 5
-paired seeds or a failed determinism check → `inconclusive` with the reason. For `≠ 0` the zone is a
+paired seeds, a planned seed that gave no value (dropping seeds could bias the result; an attempt
+with a missing seed is repaired first) or a failed determinism check → `inconclusive` with the reason. For `≠ 0` the zone is a
 point, so `contradicted_in_simulation` cannot be reached.
 
 ## Engine API (container, `X-Service-Key`)
 
 * `POST /experiments` `{platform_run_id, callback_url, parent_run_id, parent_engine_run_id, hypothesis, topic, llm}`
-  → `202 {popper_run_id, status}`. `hypothesis` is the stage-8 hypothesis object (the Worker reads it from
+  → `201 {popper_run_id, status}` (`200` when the platform id already exists). `hypothesis` is the stage-8 hypothesis object (the Worker reads it from
   R2 `i2h/runs/<parent engine run>/stage-08/hypotheses.json`).
 * State, events, pause, resume, cancel and gate answers use the existing `/runs/{id}…` routes.
-* Plan gate: `gate.opened` with `kind: "plan"`, options `approve` / `reject`. `approve` locks the plan.
+* Plan gate: `gate.opened` with `kind: "plan"` (the gate carries `plan`, the whole plan.json), options
+  `approve` / `reject`. `approve` locks the plan (`plan.locked`, then `run.status` running). `reject`
+  cancels the run: the state API reports `failed` with message `Cancelled by user`, the stream
+  `run.status {status: failed, reason: "cancelled: plan rejected"}`.
 
 ## Worker API (public, Firebase token, project member)
 

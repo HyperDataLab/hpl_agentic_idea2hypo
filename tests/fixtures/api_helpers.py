@@ -130,6 +130,7 @@ async def harness(
     llm_settings: dict[str, Any] | None = None,
     llm_builder: Any = None,
     mirror: Any = None,
+    sandbox_factory: Any = None,
     **sections: dict[str, Any],
 ) -> AsyncIterator[Harness]:
     """App + client with the lifespan running; ``tmp_path`` identifies the run storage.
@@ -148,6 +149,7 @@ async def harness(
         sleep=no_sleep,
         llm_builder=llm_builder,
         mirror=mirror,
+        sandbox_factory=sandbox_factory,
     )
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)

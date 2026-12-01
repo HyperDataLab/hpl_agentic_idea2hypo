@@ -139,6 +139,12 @@ def analyse(
             verdict=INCONCLUSIVE,
             verdict_rule=f"only {len(diffs)} paired seeds; at least {MIN_PAIRED} are needed",
         )
+    elif len(diffs) < int(plan["seeds"]):
+        result.update(
+            verdict=INCONCLUSIVE,
+            verdict_rule=f"{int(plan['seeds']) - len(diffs)} of {plan['seeds']} seeds gave no "
+            "value; dropping them could bias the result",
+        )
     elif not deterministic:
         result.update(
             verdict=INCONCLUSIVE,

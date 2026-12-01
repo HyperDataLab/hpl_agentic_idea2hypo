@@ -303,6 +303,7 @@ class ExperimentRunner:
                 "pi",
             ),
         )
+        await self.emit(run_id, _env("run.status", {"status": "running"}, None))
         return True
 
     async def drive(self, run_id: str) -> None:
@@ -416,19 +417,26 @@ class ExperimentRunner:
         return await sandbox.run(files, entry="harness.py", timeout_s=timeout)
 
     @staticmethod
-    def _problem(result: ExecResult) -> str | None:
-        """What is wrong with an attempt, or ``None`` when it gave enough paired values."""
+    def _problem(result: ExecResult, seeds: int) -> str | None:
+        """What is wrong with an attempt, or ``None`` when every planned seed gave both values.
+
+        A seed that fails or runs over its budget is not silently dropped: with a metric such as
+        time to target the dropped seeds are the slow ones, so the code is repaired instead.
+        """
         if result.timed_out:
             return "The whole run went over its time limit; make each run(arm, seed) faster."
         output = result.output
         if output is None:
             return f"The harness wrote no output (exit {result.exit_code}).\n{result.stderr_tail}"
         paired = len(analysis.paired_differences(output.get("values") or {}))
-        errors = output.get("errors") or []
-        if paired >= analysis.MIN_PAIRED:
+        if paired >= max(seeds, analysis.MIN_PAIRED):
             return None
+        errors = output.get("errors") or []
         detail = "\n".join(str(e.get("error", ""))[-800:] for e in errors[:3])
-        return f"Only {paired} seeds gave a finite value for both arms.\n{detail}"
+        return (
+            f"Only {paired} of {seeds} seeds gave a finite value for both arms; every seed must "
+            f"work within its budget.\n{detail}"
+        )
 
     async def _run_code(self, run_id: str) -> None:
         record = self.store.read_run(run_id)
@@ -483,7 +491,7 @@ class ExperimentRunner:
                 stage=RUN_STAGE,
             )  # fmt: skip
             result = await self._execute(run_id, plan, code)
-            problem = self._problem(result)
+            problem = self._problem(result, int(plan["seeds"]))
             output = result.output or {}
             paired = len(analysis.paired_differences(output.get("values") or {}))
             if paired and (best is None or paired > best[0]):

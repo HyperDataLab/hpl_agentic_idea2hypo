@@ -44,6 +44,7 @@ def create_app(
     sleep: Callable[[float], Coroutine[Any, Any, None]] = asyncio.sleep,
     llm_builder: LLMBuilder | None = None,
     mirror: RunMirror | None = None,
+    sandbox_factory: Callable[[str], Any] | None = None,
 ) -> FastAPI:
     """Build the application.
 
@@ -58,6 +59,7 @@ def create_app(
         sleep=sleep,
         llm_builder=llm_builder,
         mirror=mirror,
+        sandbox_factory=sandbox_factory,
     )
 
     @asynccontextmanager

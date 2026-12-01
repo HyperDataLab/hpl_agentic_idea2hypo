@@ -22,6 +22,8 @@ import httpx
 #: Set to ``local-dev`` to allow :class:`LocalDevSandbox` (never in the Cloudflare container).
 LOCAL_ENV = "I2H_SANDBOX"
 TAIL = 4000
+#: Waits before retrying a sandbox that is starting or busy (409/5xx).
+RETRY_DELAYS_S = (5, 15, 30)
 
 
 class SandboxUnavailable(RuntimeError):
@@ -63,7 +65,9 @@ class WorkerSandbox:
         platform_run_id: str,
         *,
         transport: httpx.AsyncBaseTransport | None = None,
+        sleep: Any = asyncio.sleep,
     ) -> None:
+        self._sleep = sleep
         if not key:
             raise SandboxUnavailable("the Worker key for the sandbox is not set")
         self._url = f"{base_url.rstrip('/')}/runs/{platform_run_id}/sandbox/exec"
@@ -72,13 +76,23 @@ class WorkerSandbox:
 
     async def run(self, files: dict[str, str], *, entry: str, timeout_s: int) -> ExecResult:
         body = {"files": files, "entry": entry, "timeout_s": timeout_s}
+        response: httpx.Response | None = None
         async with httpx.AsyncClient(transport=self._transport, timeout=timeout_s + 60) as client:
-            try:
-                response = await client.post(
-                    self._url, json=body, headers={"X-Service-Key": self._key}
-                )
-            except httpx.HTTPError as exc:
-                raise SandboxUnavailable(f"sandbox request failed: {exc}") from exc
+            # A cold sandbox (large image) or a job still finishing answers 503/409: wait and retry.
+            for delay in (*RETRY_DELAYS_S, None):
+                try:
+                    response = await client.post(
+                        self._url, json=body, headers={"X-Service-Key": self._key}
+                    )
+                except httpx.HTTPError as exc:
+                    if delay is None:
+                        raise SandboxUnavailable(f"sandbox request failed: {exc}") from exc
+                    response = None
+                if response is not None and response.status_code not in (409, 502, 503, 504):
+                    break
+                if delay is not None:
+                    await self._sleep(delay)
+        assert response is not None
         if response.status_code != 200:
             raise SandboxUnavailable(
                 f"sandbox answered {response.status_code}: {response.text[:300]}"

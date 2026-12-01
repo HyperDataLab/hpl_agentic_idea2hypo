@@ -249,3 +249,48 @@ async def test_runner_stops_on_not_simulable(tmp_path: Path) -> None:
     record = services.store.read_run("exp3")
     assert record["status"] == "failed"
     assert record["error"]["code"] == "NOT_SIMULABLE"
+
+
+def test_dropped_seeds_cap_the_verdict() -> None:
+    values = {"baseline": [10.0] * 6 + [None, None], "treatment": [5.0] * 8}
+    output = {"values": values, "repeat": {"baseline": 10.0, "treatment": 5.0}}
+    result = analysis.analyse(_plan(), output, code_sha256="x", attempts=4)
+    assert result["n_paired"] == 6
+    assert result["verdict"] == analysis.INCONCLUSIVE
+    assert "bias" in result["verdict_rule"]
+
+
+def test_an_attempt_with_a_failed_seed_is_repaired() -> None:
+    values = {"baseline": [1.0] * 7 + [None], "treatment": [0.5] * 8}
+    problem = ExperimentRunner._problem(ExecResult(0, False, "", "", {"values": values}), 8)
+    assert problem and "7 of 8" in problem
+    full = {"baseline": [1.0] * 8, "treatment": [0.5] * 8}
+    assert ExperimentRunner._problem(ExecResult(0, False, "", "", {"values": full}), 8) is None
+
+
+async def test_worker_sandbox_retries_a_cold_or_busy_sandbox() -> None:
+    import httpx
+
+    from idea2hypothesis.experiment.sandbox import WorkerSandbox
+
+    answers = [503, 409, 200]
+    seen: list[str] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers["X-Service-Key"])
+        code = answers.pop(0)
+        if code != 200:
+            return httpx.Response(code, json={"error": "sandbox_busy"})
+        output = json.dumps({"values": {"baseline": [1.0], "treatment": [2.0]}})
+        return httpx.Response(200, json={"exit_code": 0, "timed_out": False, "output": output})
+
+    async def no_wait(_: float) -> None:
+        return None
+
+    sandbox = WorkerSandbox(
+        "http://worker.test/internal", "k", "p-1",
+        transport=httpx.MockTransport(handle), sleep=no_wait,
+    )  # fmt: skip
+    result = await sandbox.run({"harness.py": "x"}, entry="harness.py", timeout_s=10)
+    assert result.output == {"values": {"baseline": [1.0], "treatment": [2.0]}}
+    assert seen == ["k", "k", "k"]
