@@ -94,7 +94,7 @@ export default {
           fetch: (input, init) => fetch(input, init),
           elevenLabsKey: env.ELEVENLABS_API_KEY,
           ttsModel: env.ELEVENLABS_MODEL || 'eleven_v3',
-          narratorVoice: env.NARRATOR_VOICE || 'studio-92674',
+          narratorVoice: env.NARRATOR_VOICE || 'Jm5cgWlt6F9yZdt6v8PC',
           agentVoices: agentVoices(env.AGENT_VOICES),
         },
         keepEngineAwake: () => ctx.waitUntil(engine('/api/health').catch(() => undefined)),
