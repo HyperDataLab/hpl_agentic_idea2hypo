@@ -134,6 +134,9 @@ describe('narration routes', () => {
     expect(audio.headers.get('content-type')).toBe('audio/mpeg');
     const tts = none.calls.filter((c) => c.url.includes('text-to-speech'));
     expect(tts[0]!.url).toContain('BBBBBBBBBBBBBBBBBBBB');
+    expect(none.bucket.keys().filter((k) => k.endsWith('.mp3'))).toEqual([
+      expect.stringMatching(/^i2h\/narration\/run-1\/screen\/dialogue\/BBBBBBBBBBBBBBBBBBBB\/02-librarian-[0-9a-f]{12}\.mp3$/),
+    ]);
     // Played again: from R2, no second ElevenLabs call.
     await narrationRoute(withKey, 'run-1', [script_key, 'audio', '1'], post({}));
     expect(none.calls.filter((c) => c.url.includes('text-to-speech'))).toHaveLength(1);
