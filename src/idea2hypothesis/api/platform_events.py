@@ -633,6 +633,40 @@ def _merges(art: ArtifactStore, candidates: list[dict[str, Any]]) -> list[dict[s
     return out
 
 
+#: Papers listed in ``literature.collected.snowball.papers`` at most.
+SNOWBALL_PAPERS = 40
+
+
+def _snowball_view(meta: dict[str, Any], candidates: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The snowball stats plus its papers: every added one, then central search results."""
+    stats = meta.get("snowball")
+    if not isinstance(stats, dict):
+        return None
+    rows = []
+    for c in candidates:
+        graph = c.get("graph")
+        if not isinstance(graph, dict) or graph.get("seed"):
+            continue
+        if graph.get("origin") == "search" and not graph.get("central"):
+            continue
+        rows.append(
+            {
+                "paper_id": c["paper_id"],
+                "title": c.get("title", ""),
+                "year": c.get("year") or None,
+                "citations": c.get("citation_count", 0),
+                "origin": graph.get("origin", "search"),
+                "seed_links": graph.get("seed_links", 0),
+                "cited_by_seeds": graph.get("cited_by_seeds", 0),
+                "cites_seeds": graph.get("cites_seeds", 0),
+            }
+        )
+    rows.sort(
+        key=lambda r: (r["origin"] != "search", r["seed_links"], r["citations"]), reverse=True
+    )
+    return {**stats, "papers": rows[:SNOWBALL_PAPERS]}
+
+
 def _content_stage4(art: ArtifactStore) -> StepEvents:
     meta = art.read_json(4, "search_meta.json")
     queries = {q["text"]: q["id"] for q in art.read_json(3, "queries.json")["queries"]}
@@ -686,9 +720,9 @@ def _content_stage4(art: ArtifactStore) -> StepEvents:
                 "collected_at": meta.get("ts"),
                 "per_source": meta.get("per_source", {}),
                 "errors": meta.get("errors", []),
-                # Citation snowball of stage 4 (seeds, requests, added, min_links, errors);
-                # null for runs without one.
-                "snowball": meta.get("snowball"),
+                # Citation snowball of stage 4 (seeds, requests, added, min_links, errors, and the
+                # papers it added or found central); null for runs without one.
+                "snowball": _snowball_view(meta, candidates),
             },
         )
     )

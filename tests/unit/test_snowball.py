@@ -155,3 +155,21 @@ async def test_pipeline_snowball_reaches_screening(tmp_path) -> None:
     decision = next(d for d in review["decisions"] if d["title"] == classic.title)
     assert decision["decision"] != "prefiltered"
     assert review["summary"]["snowballed_screened"] == 1
+
+
+def test_snowball_view_lists_added_then_central() -> None:
+    from idea2hypothesis.api.platform_events import _snowball_view
+
+    rows = [
+        {"paper_id": "a", "title": "A", "citation_count": 9,
+         "graph": {"origin": "backward", "seed_links": 3, "seed": False}},
+        {"paper_id": "b", "title": "B", "citation_count": 5,
+         "graph": {"origin": "search", "seed_links": 9, "central": True, "seed": False}},
+        {"paper_id": "c", "title": "C", "graph": {"origin": "search", "seed_links": 1}},
+        {"paper_id": "d", "title": "D", "graph": {"origin": "search", "seed": True}},
+        {"paper_id": "e", "title": "E"},
+    ]  # fmt: skip
+    view = _snowball_view({"snowball": {"added": 1}}, rows)
+    assert view is not None and view["added"] == 1
+    assert [p["paper_id"] for p in view["papers"]] == ["a", "b"]
+    assert _snowball_view({}, rows) is None
