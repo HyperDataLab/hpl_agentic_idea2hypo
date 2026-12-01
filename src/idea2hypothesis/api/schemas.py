@@ -35,17 +35,23 @@ class RunSourcesBody(BaseModel):
     corpus_id: str | None = Field(
         default=None,
         pattern=_CORPUS_ID,
-        description="PaperLab corpus used as a seed set",
+        description="PaperLab corpus read in full text and added as anchor papers",
     )
     corpus_ids: list[Annotated[str, Field(pattern=_CORPUS_ID)]] = Field(
         default_factory=list,
         max_length=MAX_CORPORA,
-        description="More PaperLab corpora used as seed sets, next to `corpus_id`",
+        description=(
+            "More PaperLab corpora read in full text and added as anchor papers, next to "
+            "`corpus_id`"
+        ),
     )
     lab_kg: bool = Field(default=False, description="Search the lab knowledge graph")
     sciatlas: bool = Field(default=False, description="Ids from SciAtlas, records from OpenAlex")
     fulltext: bool = Field(
-        default=False, description="Read PDFs Paper Fetch Hub stored (GROBID) in stage 6"
+        default=False,
+        description=(
+            "Read PDFs Paper Fetch Hub stored (GROBID) in stage 6; on whenever a corpus is picked"
+        ),
     )
 
     @property

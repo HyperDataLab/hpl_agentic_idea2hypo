@@ -1,4 +1,9 @@
-"""Stage 5 - LITERATURE_SCREEN: keyword pre-filter, batched LLM screening, per-paper decisions."""
+"""Stage 5 - LITERATURE_SCREEN: keyword pre-filter, batched LLM screening, per-paper decisions.
+
+Anchor papers (the run's PaperLab corpora, see stage 4) skip the keyword pre-filter and the
+``max_shortlist`` cut, but are scored by the reviewer model against the same bars as every other
+paper; a rejected anchor is recorded with its reason and flagged ``anchor: true``.
+"""
 
 from __future__ import annotations
 
@@ -10,6 +15,7 @@ from idea2hypothesis.literature.novelty import extract_keywords
 from idea2hypothesis.pipeline.contracts import Findings
 from idea2hypothesis.pipeline.models import StageContext
 from idea2hypothesis.stages.base import StageFailure, compact_json, gather_limited, request_json
+from idea2hypothesis.stages.literature_collect import read_anchors
 from idea2hypothesis.storage.runs import utc_now
 
 STAGE = 5
@@ -161,7 +167,11 @@ async def _request_batch(
 
 
 def _decision(
-    row: dict[str, Any], screened: dict[str, Any] | None, min_rel: float, min_qual: float
+    row: dict[str, Any],
+    screened: dict[str, Any] | None,
+    min_rel: float,
+    min_qual: float,
+    anchor: bool = False,
 ) -> dict[str, Any]:
     base = {
         "paper_id": row["paper_id"],
@@ -171,6 +181,7 @@ def _decision(
         "relevance_score": None,
         "quality_score": None,
         "false_friend": None,
+        "anchor": anchor,
     }
     if screened is None:
         return {
@@ -198,7 +209,7 @@ def _prefiltered(row: dict[str, Any]) -> dict[str, Any]:
     return {
         "paper_id": str(row["paper_id"]), "title": row.get("title", ""),
         "year": row.get("year") or None, "venue": row.get("venue") or None,
-        "relevance_score": None, "quality_score": None, "false_friend": None,
+        "relevance_score": None, "quality_score": None, "false_friend": None, "anchor": False,
         "decision": "prefiltered",
         "reason": "no keyword overlap with the topic or domains; not sent to the reviewer",
     }  # fmt: skip
@@ -208,14 +219,27 @@ def _cut_reason(reason: str, cap: int) -> str:
     return f"{reason} (cleared both bars but ranked below the {cap} best-scored papers kept)"
 
 
+def _anchor_counts(decisions: list[dict[str, Any]]) -> dict[str, int]:
+    """Decisions on anchor papers: ``screened`` and one count per decision."""
+    rows = [d for d in decisions if d.get("anchor")]
+    counts = {"screened": len(rows), "kept": 0, "rejected": 0, "unscored": 0}
+    for row in rows:
+        counts[row["decision"]] = counts.get(row["decision"], 0) + 1
+    return counts
+
+
 async def run(ctx: StageContext) -> list[str]:
     candidates = ctx.artifacts.read_jsonl(4, "candidates.jsonl")
     research = ctx.config.research
     keywords = topic_keywords(ctx.topic, ctx.domains)
-    to_screen, dropped = prefilter(candidates, keywords)
+    anchor_ids = set(read_anchors(ctx.artifacts))
+    anchors = [r for r in candidates if str(r["paper_id"]) in anchor_ids]
+    others = [r for r in candidates if str(r["paper_id"]) not in anchor_ids]
+    to_screen, dropped = prefilter(others, keywords)
     bypassed = False
     if not to_screen:  # nothing overlaps: let the reviewer model judge everything instead
-        to_screen, dropped, bypassed = list(candidates), [], True
+        to_screen, dropped, bypassed = list(others), [], True
+    to_screen = [*anchors, *to_screen]  # anchors are always screened, never pre-filtered
 
     batches = make_batches(to_screen)
     await ctx.progress(
@@ -237,7 +261,10 @@ async def run(ctx: StageContext) -> list[str]:
         # Decisions against the bars; whether a paper makes the capped shortlist is only known
         # once every batch is in, so kept papers are announced with the shortlist.
         bars = (research.min_relevance, research.min_quality)
-        rows = [_decision(r, scored.get(str(r["paper_id"])), *bars) for r in batch]
+        rows = [
+            _decision(r, scored.get(str(r["paper_id"])), *bars, str(r["paper_id"]) in anchor_ids)
+            for r in batch
+        ]
         await ctx.progress("screen_batch", index=done, total=len(batches), decisions=rows)
         return scored
 
@@ -258,7 +285,9 @@ async def run(ctx: StageContext) -> list[str]:
         if pid in dropped_ids:
             decisions.append(_prefiltered(row))
             continue
-        decision = _decision(row, scored.get(pid), research.min_relevance, research.min_quality)
+        decision = _decision(
+            row, scored.get(pid), research.min_relevance, research.min_quality, pid in anchor_ids
+        )
         decisions.append(decision)
         if decision["decision"] == "kept":
             shortlist.append(
@@ -267,13 +296,16 @@ async def run(ctx: StageContext) -> list[str]:
                     "relevance_score": decision["relevance_score"],
                     "quality_score": decision["quality_score"],
                     "keep_reason": decision["reason"],
+                    **({"anchor": True} if pid in anchor_ids else {}),
                 }
             )
     shortlist.sort(key=lambda r: (r["relevance_score"], r["quality_score"]), reverse=True)
+    # The cap ranks search results only: every kept anchor stays, on top of ``cap`` others.
     cap = research.max_shortlist
-    if cap and len(shortlist) > cap:
-        cut_ids = {str(r["paper_id"]) for r in shortlist[cap:]}
-        shortlist = shortlist[:cap]
+    ranked = [r for r in shortlist if not r.get("anchor")]
+    if cap and len(ranked) > cap:
+        cut_ids = {str(r["paper_id"]) for r in ranked[cap:]}
+        shortlist = [r for r in shortlist if str(r["paper_id"]) not in cut_ids]
         for decision in decisions:
             if decision["paper_id"] in cut_ids:
                 decision["decision"] = "below_cutoff"
@@ -287,6 +319,8 @@ async def run(ctx: StageContext) -> list[str]:
         "unscored": sum(1 for d in decisions if d["decision"] == "unscored"),
         "prefiltered": len(dropped_ids),
     }
+    if anchor_ids:
+        counts["anchors"] = _anchor_counts(decisions)
     review = {
         "schema_version": 1,
         "rules": SCREEN_RULES,
@@ -320,6 +354,11 @@ async def run(ctx: StageContext) -> list[str]:
             f"screening kept 0 of {len(candidates)} papers; refine the search strategy",
         )
     warnings = []
+    if anchor_ids and counts["anchors"]["rejected"]:
+        warnings.append(
+            f"{counts['anchors']['rejected']} of {counts['anchors']['screened']} PaperLab anchor "
+            "papers were rejected by screening (reasons in review.json)"
+        )
     if counts["unscored"]:
         warnings.append(
             f"{counts['unscored']} papers were not scored by the reviewer and were excluded"

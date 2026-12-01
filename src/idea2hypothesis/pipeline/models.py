@@ -9,6 +9,7 @@ from enum import IntEnum, StrEnum
 from typing import TYPE_CHECKING, Any
 
 from idea2hypothesis.config import Config
+from idea2hypothesis.literature.corpus import CorpusPort
 from idea2hypothesis.literature.fulltext import FulltextPort
 from idea2hypothesis.literature.models import LiteraturePort
 from idea2hypothesis.llm.models import LLMPort
@@ -146,6 +147,8 @@ class Services:
     role_llms: dict[str, LLMPort] = field(default_factory=dict)
     #: Full text of shortlisted papers (stage 6); ``None`` reads abstracts only.
     fulltext: FulltextPort | None = None
+    #: PaperLab corpora of the run, read as anchor papers in stage 4; ``None`` when none.
+    corpus: CorpusPort | None = None
     control: RunControl = field(default_factory=RunControl)
     hardware: Callable[[], HardwareProfile] | None = None
     sleep: Sleep = asyncio.sleep
@@ -179,6 +182,7 @@ class StageContext:
     case: dict[str, Any] | None = None
     role_llms: dict[str, LLMPort] = field(default_factory=dict)
     fulltext: FulltextPort | None = None
+    corpus: CorpusPort | None = None
 
     def llm_for(self, agent: str | None) -> LLMPort:
         """The client of a stage-8 agent; the main client when the agent has none of its own."""

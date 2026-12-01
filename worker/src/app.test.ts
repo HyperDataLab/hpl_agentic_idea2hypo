@@ -345,6 +345,10 @@ describe('internal routes', () => {
     expect(paperlabCalls[0]?.path).toBe('/v1/kg/search');
     expect(new Headers(paperlabCalls[0]?.init?.headers).get('Authorization')).toBe(`Bearer ${GOOD}`);
     expect((await internal('/internal/runs/run-1/lab/v1/kg/ingest', { method: 'POST', body: '{}' })).status).toBe(404);
+    const corpusId = '0f8e2a4c-1b3d-4e5f-8a9b-0c1d2e3f4a5b';
+    expect((await internal(`/internal/runs/run-1/lab/v1/data/corpora/${corpusId}`)).status).toBe(200);
+    expect(paperlabCalls.at(-1)?.path).toBe(`/v1/data/corpora/${corpusId}`);
+    expect((await internal('/internal/runs/run-1/lab/v1/data/projects/x')).status).toBe(404);
   });
 
   it('reads full text of a PDF Paper Fetch Hub stored', async () => {

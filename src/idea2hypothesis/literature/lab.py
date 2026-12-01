@@ -9,8 +9,9 @@ Routes used (Worker side mirrors this list):
 
 * ``POST /v1/kg/search``           Lab KG search (body as PaperLab's contract)
 * ``POST /v1/sciatlas/search``     SciAtlas search; only ids are kept (licence not stated)
-* ``GET  /corpora/{id}``           a PaperLab corpus
-* ``GET  /v1/papers/{id}/model``   a published PaperLab paper model (metadata only is read)
+* ``GET  /v1/data/corpora/{id}``  a PaperLab corpus (new store; 204 empty body when missing)
+* ``GET  /corpora/{id}``           a PaperLab corpus (legacy store; 404 when missing)
+* ``GET  /v1/papers/{id}/model``   a published PaperLab paper model (``sha256-<hex>`` of its file)
 * ``POST /fulltext``               ``{"doi": ...}`` -> GROBID TEI of the PDF Paper Fetch Hub stored,
                                    404 when the lab has no PDF for that DOI
 """
@@ -68,9 +69,9 @@ class LabGateway:
         return response.json()
 
     async def get_json(self, path: str) -> Any | None:
-        """JSON body, or ``None`` for 404."""
+        """JSON body, or ``None`` for 404 and 204 (not found)."""
         response = await self._send("GET", path)
-        if response.status_code == 404:
+        if response.status_code in (204, 404):
             return None
         if response.status_code >= 400:
             raise self._error(path, response)

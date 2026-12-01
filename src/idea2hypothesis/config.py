@@ -11,6 +11,7 @@ Credentials are never stored in configuration: only the *names* of environment v
 from __future__ import annotations
 
 import dataclasses
+import logging
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -18,12 +19,17 @@ from typing import Any
 
 import yaml
 
+logger = logging.getLogger(__name__)
+
 REVIEW_MODES = ("auto", "light", "copilot", "full")
 LLM_PROVIDERS = ("openai_compatible", "bedrock")
 PROMPT_DOMAINS = ("ml", "hep", "biology")
 LITERATURE_SOURCES = ("openalex", "semantic_scholar", "arxiv")
 #: Lab sources, reached through the Cloudflare Worker for one run (``api.worker_url``).
-LAB_LITERATURE_SOURCES = ("lab_kg", "sciatlas", "paperlab_corpus")
+LAB_LITERATURE_SOURCES = ("lab_kg", "sciatlas")
+#: Former sources still accepted in configs and run snapshots, then ignored with a log line.
+#: ``paperlab_corpus``: PaperLab corpora are anchor papers read in full text, not a search source.
+DEPRECATED_LITERATURE_SOURCES = ("paperlab_corpus",)
 
 
 class ConfigError(ValueError):
@@ -306,6 +312,14 @@ def _parse_literature(data: Any) -> LiteratureConfig:
     d = LiteratureConfig()
     sources = r.str_list("sources", d.sources)
     known = LITERATURE_SOURCES + LAB_LITERATURE_SOURCES
+    deprecated = [s for s in sources if s in DEPRECATED_LITERATURE_SOURCES]
+    if deprecated:
+        logger.warning(
+            "literature.sources: %s is deprecated and ignored (PaperLab corpora are read as "
+            "anchor papers through the run's sources, not searched)",
+            ", ".join(deprecated),
+        )
+        sources = tuple(s for s in sources if s not in DEPRECATED_LITERATURE_SOURCES) or d.sources
     for source in sources:
         if source not in known:
             raise ConfigError(

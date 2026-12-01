@@ -100,6 +100,13 @@ def apply_screen_drops(
             decision["reason"] = f"{decision['reason']} | dropped by reviewer"
     review["summary"]["kept"] = len(remaining)
     review["summary"]["dropped_by_reviewer"] = len(dropped)
+    if isinstance(review["summary"].get("anchors"), dict):  # runs with PaperLab anchor papers
+        anchors = review["summary"]["anchors"]
+        anchors["kept"] = sum(1 for r in remaining if r.get("anchor"))
+        anchors["dropped_by_reviewer"] = sum(
+            1 for d in review["decisions"]
+            if d.get("anchor") and d["decision"] == "dropped_by_reviewer"
+        )  # fmt: skip
     review["human_review"] = {"decision": APPROVE, "dropped": list(dropped), "note": note}
     artifacts.write_jsonl(5, "shortlist.jsonl", remaining)
     artifacts.write_json(5, "review.json", review)
