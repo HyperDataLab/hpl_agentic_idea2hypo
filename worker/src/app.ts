@@ -6,8 +6,9 @@
 //   POST /v1/projects                              create one (the caller owns it)
 //   GET|PATCH|DELETE /v1/projects/:p               read, edit (owner: owner_email, delete)
 //   POST /v1/projects/:p/members, DELETE /v1/projects/:p/members/:email   (owner only)
-//   GET  /v1/projects/:p/runs                      the project's runs, newest first
+//   GET  /v1/projects/:p/runs[?kind=&parent=]      the project's runs, newest first
 //   POST /v1/projects/:p/runs                      start a run
+//   POST /v1/projects/:p/runs/:r/experiments       start a stage-2 run on one hypothesis of completed run :r
 //   GET  /v1/projects/:p/runs/:r                   state
 //   GET  /v1/projects/:p/runs/:r/events            SSE (Accept: text/event-stream) or a JSON page
 //   POST /v1/projects/:p/runs/:r/{pause|resume|cancel}
@@ -18,11 +19,12 @@
 //   POST /internal/runs/:r/events                  event delivery (DeliveryManager)
 //   GET|PUT /internal/runs/:engineRunId/files[/<path>]   run-file mirror in R2
 //   *    /internal/runs/:r/lab/<route>             lab services with the newest token of the run
+//   POST /internal/runs/:r/sandbox/exec            run experiment code in the run's SandboxContainer
 import { emailAllowed, sameSecret, NotAllowedError, type Identity } from './auth';
 import { doiKey } from './doiKey';
 import { FINISHED, type RunMeta } from './runLog';
 import { narrationRoute, type NarrationDeps } from './narration';
-import { PROJECT_STATUSES, normalEmail, type ProjectStatus, type Store } from './store';
+import { PROJECT_STATUSES, RUN_KINDS, normalEmail, type ProjectStatus, type RunKind, type Store } from './store';
 
 export interface StoredObject {
   arrayBuffer(): Promise<ArrayBuffer>;
@@ -55,6 +57,8 @@ export interface Deps {
   allowedDomain: string;
   run(runId: string): Fetch;
   engine: Fetch;
+  /** The sandbox container instance of a run (no secrets, no internet): model-written code runs only there. */
+  sandbox(runId: string): Fetch;
   /** PaperLab's worker, called with a person's token. */
   paperlab: Fetch;
   bucket: Bucket;
@@ -83,7 +87,8 @@ class HttpError extends Error {
 const ID = /^[A-Za-z0-9][A-Za-z0-9_-]{2,80}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MIRROR_PATH = /^(?!.*\.\.)[A-Za-z0-9._\-/ ]{1,300}$/;
-const ARTIFACT_PATH = /^stage-0[1-9]\/(?!.*\.\.)[A-Za-z0-9._\-/]{1,200}$/;
+// Stages 01-09 (stage 1) and 10-12 (stage 2, docs/stage2-experiments.md).
+const ARTIFACT_PATH = /^stage-(0[1-9]|1[0-2])\/(?!.*\.\.)[A-Za-z0-9._\-/]{1,200}$/;
 
 function cors(origin: string | null, allowed: string[]): Record<string, string> {
   if (!origin || !allowed.includes(origin)) return {};
@@ -217,27 +222,27 @@ export function parseCase(value: unknown) {
   return parsed;
 }
 
-async function startRun(deps: Deps, projectId: string, who: Identity, request: Request) {
-  const body = await readJson(request);
-  // Checked before the run exists, so a bad case leaves nothing behind. The run record (D1) has no column
-  // for it, so it is only forwarded to the engine, which keeps it with the run.
-  const runCase = body.case === undefined || body.case === null ? undefined : parseCase(body.case);
+/**
+ * A new run: its Durable Object, then the engine's start at `path` with its id and callback added to `fields`.
+ * A refused start leaves the run `failed` and answers the engine's error.
+ */
+async function launch(
+  deps: Deps,
+  projectId: string,
+  who: Identity,
+  path: string,
+  fields: Record<string, unknown>,
+): Promise<{ runId: string; status: string } | Response> {
   const runId = deps.newId();
   const stub = deps.run(runId);
   await stub('/init', {
     method: 'POST',
     body: JSON.stringify({ runId, projectId, createdBy: who.email }),
   });
-  const engineBody: Record<string, unknown> = {
-    platform_run_id: runId,
-    callback_url: `${deps.internalBase}/runs/${runId}`,
-  };
-  for (const key of RUN_FIELDS) if (key in body) engineBody[key] = body[key];
-  if (runCase) engineBody.case = runCase;
-  const response = await deps.engine('/runs', {
+  const response = await deps.engine(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Service-Key': deps.engineKey },
-    body: JSON.stringify(engineBody),
+    body: JSON.stringify({ platform_run_id: runId, callback_url: `${deps.internalBase}/runs/${runId}`, ...fields }),
   });
   if (!response.ok) {
     await stub('/meta', {
@@ -248,8 +253,21 @@ async function startRun(deps: Deps, projectId: string, who: Identity, request: R
   }
   const started = (await response.json()) as { popper_run_id: string; status: string };
   await stub('/meta', { method: 'PATCH', body: JSON.stringify({ engineRunId: started.popper_run_id }) });
+  return { runId, status: started.status };
+}
+
+async function startRun(deps: Deps, projectId: string, who: Identity, request: Request) {
+  const body = await readJson(request);
+  // Checked before the run exists, so a bad case leaves nothing behind. The run record (D1) has no column
+  // for it, so it is only forwarded to the engine, which keeps it with the run.
+  const runCase = body.case === undefined || body.case === null ? undefined : parseCase(body.case);
+  const fields: Record<string, unknown> = {};
+  for (const key of RUN_FIELDS) if (key in body) fields[key] = body[key];
+  if (runCase) fields.case = runCase;
+  const started = await launch(deps, projectId, who, '/runs', fields);
+  if (started instanceof Response) return started;
   await deps.store.insertRun({
-    runId,
+    runId: started.runId,
     projectId,
     topic: typeof body.topic === 'string' ? body.topic : '',
     reviewMode: typeof body.review_mode === 'string' ? body.review_mode : 'light',
@@ -257,7 +275,61 @@ async function startRun(deps: Deps, projectId: string, who: Identity, request: R
     status: started.status,
     createdBy: who.email,
   });
-  return json(201, { run_id: runId, status: started.status });
+  return json(201, { run_id: started.runId, status: started.status });
+}
+
+const HYPOTHESIS_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/;
+
+/** One hypothesis of a stage-1 run, from its stage-8 file in the R2 mirror. */
+async function findHypothesis(deps: Deps, engineRunId: string, id: string): Promise<Record<string, unknown>> {
+  const object = await deps.bucket.get(`i2h/runs/${engineRunId}/stage-08/hypotheses.json`);
+  let items: unknown;
+  if (object) {
+    const doc: unknown = await object.text().then(JSON.parse).catch(() => null);
+    items = isObject(doc) ? doc.hypotheses : undefined;
+  }
+  const found = Array.isArray(items) ? items.find((item) => isObject(item) && item.id === id) : undefined;
+  if (!isObject(found)) throw new HttpError(404, 'hypothesis_not_found', `the run has no hypothesis ${id}`);
+  return found;
+}
+
+/**
+ * Stage 2 (docs/stage2-experiments.md): a new run of kind `experiment` that tests one hypothesis of the
+ * completed stage-1 run `parent`. Everything is checked before the new run exists, so a refusal leaves
+ * nothing behind; the stage-1 run is never changed.
+ */
+async function startExperiment(deps: Deps, projectId: string, who: Identity, parent: RunMeta, request: Request) {
+  const body = await readJson(request);
+  const hypothesisId = text(body.hypothesis_id, 'hypothesis_id', 80, true) as string;
+  if (!HYPOTHESIS_ID.test(hypothesisId)) bad('hypothesis_id is not a hypothesis id');
+  const record = await deps.store.getRun(parent.runId);
+  if (record && record.kind !== 'research')
+    throw new HttpError(409, 'not_a_research_run', 'an experiment starts from a stage-1 run');
+  if (parent.status !== 'completed' || !parent.engineRunId)
+    throw new HttpError(409, 'run_not_completed', 'the run has not completed');
+  const hypothesis = await findHypothesis(deps, parent.engineRunId, hypothesisId);
+  const started = await launch(deps, projectId, who, '/experiments', {
+    parent_run_id: parent.runId,
+    parent_engine_run_id: parent.engineRunId,
+    hypothesis,
+    topic: record?.topic ?? '',
+    ...(body.llm !== undefined ? { llm: body.llm } : {}),
+  });
+  if (started instanceof Response) return started;
+  const statement = typeof hypothesis.statement === 'string' ? hypothesis.statement.trim() : '';
+  await deps.store.insertRun({
+    runId: started.runId,
+    projectId,
+    kind: 'experiment',
+    parentRunId: parent.runId,
+    hypothesisId,
+    topic: (statement || hypothesisId).slice(0, 500),
+    reviewMode: record?.review_mode ?? 'light',
+    domains: record?.domains ?? [],
+    status: started.status,
+    createdBy: who.email,
+  });
+  return json(201, { run_id: started.runId, status: started.status });
 }
 
 async function runState(deps: Deps, meta: RunMeta & { lastSeq: number }) {
@@ -417,8 +489,13 @@ async function publicRoute(deps: Deps, request: Request, parts: string[]): Promi
     throw new HttpError(403, 'forbidden', 'no access to this project');
   if (!runId) {
     if (request.method === 'GET') {
-      const limit = Number(new URL(request.url).searchParams.get('limit') ?? 100) || 100;
-      return json(200, { runs: await deps.store.listRuns(projectId, limit) });
+      const params = new URL(request.url).searchParams;
+      const limit = Number(params.get('limit') ?? 100) || 100;
+      const kind = params.get('kind') ?? undefined;
+      if (kind !== undefined && !RUN_KINDS.includes(kind as RunKind)) bad(`kind is one of ${RUN_KINDS.join(', ')}`);
+      const parent = params.get('parent') ?? undefined;
+      if (parent !== undefined && !ID.test(parent)) bad('parent is not a run id');
+      return json(200, { runs: await deps.store.listRuns(projectId, limit, { kind: kind as RunKind | undefined, parent }) });
     }
     if (request.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
     return startRun(deps, projectId, who, request);
@@ -442,6 +519,8 @@ async function publicRoute(deps: Deps, request: Request, parts: string[]): Promi
     return deps.run(runId)(`/stream?after=${after}`);
   }
   if (action === 'artifacts' && request.method === 'GET') return artifact(deps, meta, rest.join('/'));
+  if (action === 'experiments' && request.method === 'POST' && !rest.length)
+    return startExperiment(deps, projectId, who, meta, request);
   if (action === 'narration' && deps.narration)
     return narrationRoute({ ...deps.narration, bucket: deps.bucket }, runId, rest, request);
   if (request.method === 'POST' && (action === 'pause' || action === 'resume' || action === 'cancel'))
@@ -542,6 +621,62 @@ async function lab(deps: Deps, request: Request, runId: string, route: string): 
   });
 }
 
+const SANDBOX_FILE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/;
+const SANDBOX_MAX_FILES = 8;
+const SANDBOX_MAX_FILE_BYTES = 200 * 1024;
+const SANDBOX_MAX_TIMEOUT_S = 300;
+
+/** A sandbox job (docs/stage2-experiments.md, "Sandbox exchange"), checked; the sandbox checks it again. */
+function sandboxJob(body: Record<string, unknown>) {
+  const { files, entry, timeout_s: timeout } = body;
+  if (!isObject(files) || !Object.keys(files).length) return bad('files must be a non-empty object');
+  if (Object.keys(files).length > SANDBOX_MAX_FILES) return bad(`at most ${SANDBOX_MAX_FILES} files`);
+  const encoder = new TextEncoder();
+  for (const [name, content] of Object.entries(files)) {
+    // Plain file names only; output.json is what the job writes, never an input.
+    if (!SANDBOX_FILE.test(name) || name === 'output.json') return bad(`bad file name ${JSON.stringify(name)}`);
+    if (typeof content !== 'string' || encoder.encode(content).length > SANDBOX_MAX_FILE_BYTES)
+      return bad(`${name} must be text of at most ${SANDBOX_MAX_FILE_BYTES} bytes`);
+  }
+  if (typeof entry !== 'string' || !Object.hasOwn(files, entry) || !entry.endsWith('.py'))
+    return bad('entry must name one of the .py files');
+  if (typeof timeout !== 'number' || !Number.isInteger(timeout) || timeout < 1 || timeout > SANDBOX_MAX_TIMEOUT_S)
+    return bad(`timeout_s is an integer from 1 to ${SANDBOX_MAX_TIMEOUT_S}`);
+  return { files: files as Record<string, string>, entry, timeout_s: timeout };
+}
+
+/** Runs a job in the run's SandboxContainer and answers its result; the engine never runs model code. */
+async function sandboxExec(deps: Deps, request: Request, runId: string): Promise<Response> {
+  const job = sandboxJob(await readJson(request));
+  // Only a run this Worker started gets a sandbox.
+  if ((await deps.run(runId)('/meta')).status === 404) throw new HttpError(404, 'not_found', 'run not found');
+  deps.keepEngineAwake?.();
+  let response: Response;
+  try {
+    response = await deps.sandbox(runId)('/exec', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(job),
+    });
+  } catch {
+    throw new HttpError(503, 'sandbox_unavailable', 'the sandbox did not answer');
+  }
+  const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+  if (response.status === 409) throw new HttpError(409, 'sandbox_busy', 'a job of this run is already running');
+  if (response.status === 400)
+    throw new HttpError(400, 'bad_request', typeof body?.message === 'string' ? body.message : 'sandbox refused the job');
+  if (!response.ok || !isObject(body))
+    throw new HttpError(503, 'sandbox_unavailable', `the sandbox answered ${response.status}`);
+  const textOrEmpty = (value: unknown) => (typeof value === 'string' ? value : '');
+  return json(200, {
+    exit_code: typeof body.exit_code === 'number' ? body.exit_code : null,
+    timed_out: body.timed_out === true,
+    stdout_tail: textOrEmpty(body.stdout_tail),
+    stderr_tail: textOrEmpty(body.stderr_tail),
+    output: typeof body.output === 'string' ? body.output : null,
+  });
+}
+
 async function internalRoute(deps: Deps, request: Request, parts: string[]): Promise<Response> {
   if (!sameSecret(request.headers.get('x-service-key') ?? '', deps.engineKey))
     throw new HttpError(401, 'unauthenticated');
@@ -556,6 +691,8 @@ async function internalRoute(deps: Deps, request: Request, parts: string[]): Pro
   }
   if (kind === 'files') return mirror(deps, request, id, rest.map(decodeURIComponent).join('/'));
   if (kind === 'lab') return lab(deps, request, id, `/${rest.join('/')}`);
+  if (kind === 'sandbox' && rest.length === 1 && rest[0] === 'exec' && request.method === 'POST')
+    return sandboxExec(deps, request, id);
   throw new HttpError(404, 'not_found');
 }
 

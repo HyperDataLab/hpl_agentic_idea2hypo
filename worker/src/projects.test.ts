@@ -47,6 +47,7 @@ beforeEach(() => {
       if (path === '/runs') return Response.json({ popper_run_id: 'engine-1', status: 'starting' }, { status: 201 });
       return Response.json({ status: 'awaiting_review', message: 'pick the papers', cost_usd: '0.31' });
     },
+    sandbox: () => async () => Response.json({}),
     paperlab: async () => Response.json({}),
     bucket: {
       get: async () => null,

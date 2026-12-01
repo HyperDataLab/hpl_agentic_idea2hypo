@@ -80,6 +80,8 @@ let runs: ReturnType<typeof fakeRuns>;
 let bucket: ReturnType<typeof fakeBucket>;
 let engineCalls: { path: string; init?: RequestInit }[];
 let paperlabCalls: { path: string; init?: RequestInit }[];
+let sandboxCalls: { runId: string; path: string; body: unknown }[];
+let sandboxAnswer: () => Promise<Response>;
 let deps: Deps;
 let db: ReturnType<typeof sqliteDatabase>;
 
@@ -98,6 +100,9 @@ beforeEach(() => {
   bucket = fakeBucket();
   engineCalls = [];
   paperlabCalls = [];
+  sandboxCalls = [];
+  sandboxAnswer = async () =>
+    Response.json({ exit_code: 0, timed_out: false, stdout_tail: 'ok', stderr_tail: '', output: '{"values":{}}', extra: 1 });
   let n = 0;
   let p = 0;
   db = sqliteDatabase();
@@ -116,6 +121,8 @@ beforeEach(() => {
     engine: async (path, init) => {
       engineCalls.push({ path, init });
       if (path === '/runs') return Response.json({ popper_run_id: 'i2h-engine-1', status: 'running' }, { status: 201 });
+      if (path === '/experiments')
+        return Response.json({ popper_run_id: 'i2h-engine-x', status: 'running' }, { status: 202 });
       if (path.endsWith('/gates/gate-s05-a1'))
         return Response.json({ detail: { code: 'LLM_KEY_REQUIRED', message: 'send it again' } }, { status: 503 });
       if (path.endsWith('/resume'))
@@ -129,6 +136,10 @@ beforeEach(() => {
           { status: 422 },
         );
       return Response.json({ status: 'running', message: null, cost_usd: null, last_source_seq: 0 });
+    },
+    sandbox: (runId) => async (path, init) => {
+      sandboxCalls.push({ runId, path, body: JSON.parse(String(init?.body)) });
+      return sandboxAnswer();
     },
     paperlab: async (path, init) => {
       paperlabCalls.push({ path, init });
@@ -361,6 +372,167 @@ describe('internal routes', () => {
     expect(await found.text()).toBe('<TEI/>');
     const missing = await internal('/internal/runs/run-1/lab/fulltext', { method: 'POST', body: '{"doi":"10.1000/none"}' });
     expect(missing.status).toBe(404);
+  });
+});
+
+describe('experiments (stage 2)', () => {
+  const HYPOTHESES = {
+    hypotheses: [
+      { id: 'H1', statement: '  Staleness-aware aggregation reaches the target sooner.  ', prediction: '< 0' },
+      { id: 'H2', statement: 'Other', prediction: '> 0' },
+    ],
+  };
+  const experiment = (runId: string, body: Record<string, unknown>, project = 'proj-1') =>
+    call(`/v1/projects/${project}/runs/${runId}/experiments`, {
+      method: 'POST',
+      token: GOOD,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  async function completedParent() {
+    await start();
+    await internal('/internal/runs/run-1/events', {
+      method: 'POST',
+      body: JSON.stringify({
+        events: [
+          { source_seq: 1, type: 'run.started', payload: {} },
+          { source_seq: 2, type: 'run.completed', payload: {} },
+        ],
+      }),
+    });
+    await bucket.put('i2h/runs/i2h-engine-1/stage-08/hypotheses.json', JSON.stringify(HYPOTHESES));
+  }
+
+  it('starts an experiment run on one hypothesis of a completed run', async () => {
+    await completedParent();
+    const response = await experiment('run-1', { hypothesis_id: 'H1', llm: LLM, junk: true });
+    expect(response.status).toBe(201);
+    expect(await response.json()).toEqual({ run_id: 'run-2', status: 'running' });
+    const sent = engineCalls.at(-1);
+    expect(sent?.path).toBe('/experiments');
+    expect(new Headers(sent?.init?.headers).get('X-Service-Key')).toBe(KEY);
+    expect(JSON.parse(String(sent?.init?.body))).toEqual({
+      platform_run_id: 'run-2',
+      callback_url: 'https://i2h.test/internal/runs/run-2',
+      parent_run_id: 'run-1',
+      parent_engine_run_id: 'i2h-engine-1',
+      hypothesis: HYPOTHESES.hypotheses[0],
+      topic: 'A topic long enough',
+      llm: LLM,
+    });
+    expect(runs.logs.get('run-2')?.meta()).toMatchObject({ engineRunId: 'i2h-engine-x', projectId: 'proj-1' });
+    const listed = (await (
+      await call('/v1/projects/proj-1/runs?kind=experiment&parent=run-1', { token: GOOD })
+    ).json()) as { runs: Record<string, unknown>[] };
+    expect(listed.runs).toHaveLength(1);
+    expect(listed.runs[0]).toMatchObject({
+      run_id: 'run-2',
+      kind: 'experiment',
+      parent_run_id: 'run-1',
+      hypothesis_id: 'H1',
+      topic: 'Staleness-aware aggregation reaches the target sooner.',
+      status: 'running',
+    });
+    const research = (await (await call('/v1/projects/proj-1/runs?kind=research', { token: GOOD })).json()) as {
+      runs: Record<string, unknown>[];
+    };
+    expect(research.runs.map((run) => [run.run_id, run.kind, run.parent_run_id])).toEqual([['run-1', 'research', null]]);
+    expect((await call('/v1/projects/proj-1/runs?kind=other', { token: GOOD })).status).toBe(400);
+    expect((await call('/v1/projects/proj-1/runs?parent=../x', { token: GOOD })).status).toBe(400);
+  });
+
+  it('refuses a run that has not completed', async () => {
+    await start();
+    await bucket.put('i2h/runs/i2h-engine-1/stage-08/hypotheses.json', JSON.stringify(HYPOTHESES));
+    const response = await experiment('run-1', { hypothesis_id: 'H1', llm: LLM });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: 'run_not_completed' });
+    expect(engineCalls.filter((c) => c.path === '/experiments')).toHaveLength(0);
+    expect(runs.logs.has('run-2')).toBe(false);
+  });
+
+  it('refuses an unknown hypothesis, a missing id, another project and an experiment as parent', async () => {
+    await completedParent();
+    const unknown = await experiment('run-1', { hypothesis_id: 'H9', llm: LLM });
+    expect(unknown.status).toBe(404);
+    expect(await unknown.json()).toMatchObject({ error: 'hypothesis_not_found' });
+    expect((await experiment('run-1', { llm: LLM })).status).toBe(400);
+    expect((await experiment('run-1', { hypothesis_id: 'H1' }, 'proj-9')).status).toBe(404);
+    expect(runs.logs.has('run-2')).toBe(false);
+
+    expect((await experiment('run-1', { hypothesis_id: 'H1', llm: LLM })).status).toBe(201);
+    await internal('/internal/runs/run-2/events', {
+      method: 'POST',
+      body: JSON.stringify({ events: [{ source_seq: 1, type: 'run.completed', payload: {} }] }),
+    });
+    const nested = await experiment('run-2', { hypothesis_id: 'H1', llm: LLM });
+    expect(nested.status).toBe(409);
+    expect(await nested.json()).toMatchObject({ error: 'not_a_research_run' });
+  });
+
+  it('serves stage-2 artifacts', async () => {
+    await start();
+    await bucket.put('i2h/runs/i2h-engine-1/stage-12/result.json', '{"verdict":"inconclusive"}');
+    await bucket.put('i2h/runs/i2h-engine-1/stage-11/attempt-1/outcome.json', '{}');
+    const ok = await call('/v1/projects/proj-1/runs/run-1/artifacts/stage-12/result.json', { token: GOOD });
+    expect(await ok.text()).toBe('{"verdict":"inconclusive"}');
+    expect((await call('/v1/projects/proj-1/runs/run-1/artifacts/stage-11/attempt-1/outcome.json', { token: GOOD })).status).toBe(200);
+    expect((await call('/v1/projects/proj-1/runs/run-1/artifacts/stage-13/x.json', { token: GOOD })).status).toBe(404);
+  });
+});
+
+describe('sandbox exec (internal)', () => {
+  const JOB = {
+    files: { 'harness.py': 'print(1)', 'experiment.py': 'def run(arm, seed):\n    return 1.0\n', 'job.json': '{}' },
+    entry: 'harness.py',
+    timeout_s: 150,
+  };
+  const exec = (body: unknown, runId = 'run-1', headers: Record<string, string> = { 'X-Service-Key': KEY }) =>
+    handle(deps, new Request(`https://i2h.test/internal/runs/${runId}/sandbox/exec`, { method: 'POST', headers, body: JSON.stringify(body) }));
+
+  it('forwards a checked job to the run’s sandbox and answers its result', async () => {
+    await start();
+    const response = await exec(JOB);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      exit_code: 0, timed_out: false, stdout_tail: 'ok', stderr_tail: '', output: '{"values":{}}',
+    });
+    expect(sandboxCalls).toEqual([{ runId: 'run-1', path: '/exec', body: JOB }]);
+  });
+
+  it('needs the engine key and a known run', async () => {
+    await start();
+    expect((await exec(JOB, 'run-1', {})).status).toBe(401);
+    expect((await exec(JOB, 'run-404')).status).toBe(404);
+    expect(sandboxCalls).toHaveLength(0);
+  });
+
+  it.each([
+    ['a path as a name', { ...JOB, files: { '../x.py': 'x' }, entry: '../x.py' }],
+    ['a folder in a name', { ...JOB, files: { 'a/x.py': 'x' }, entry: 'a/x.py' }],
+    ['too many files', { ...JOB, files: Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`f${i}.py`, ''])), entry: 'f0.py' }],
+    ['a large file', { ...JOB, files: { 'h.py': 'x'.repeat(200 * 1024 + 1) }, entry: 'h.py' }],
+    ['an entry not among the files', { ...JOB, entry: 'other.py' }],
+    ['output.json as input', { ...JOB, files: { ...JOB.files, 'output.json': '{}' } }],
+    ['a zero timeout', { ...JOB, timeout_s: 0 }],
+    ['a long timeout', { ...JOB, timeout_s: 301 }],
+  ])('refuses %s', async (_name, body) => {
+    await start();
+    const response = await exec(body);
+    expect(response.status).toBe(400);
+    expect(sandboxCalls).toHaveLength(0);
+  });
+
+  it('answers 503 when the sandbox cannot run the job, 409 when it is busy', async () => {
+    await start();
+    sandboxAnswer = async () => new Response('There is no Container instance available at this time.', { status: 503 });
+    expect(await (await exec(JOB)).json()).toMatchObject({ error: 'sandbox_unavailable' });
+    sandboxAnswer = async () => {
+      throw new Error('network');
+    };
+    expect((await exec(JOB)).status).toBe(503);
+    sandboxAnswer = async () => Response.json({ error: 'busy' }, { status: 409 });
+    expect(await (await exec(JOB)).json()).toMatchObject({ error: 'sandbox_busy' });
   });
 });
 

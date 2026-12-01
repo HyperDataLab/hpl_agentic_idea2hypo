@@ -53,6 +53,23 @@ max_instances = 1
 name = "ENGINE"
 class_name = "EngineContainer"
 
+# Stage 2: model-written experiment code runs here, never in the engine (docs/stage2-experiments.md).
+# One instance per run (keyed by the platform run id); no secrets, no internet (enableInternet = false
+# in src/index.ts). standard-1, since a job may use up to 1.5 GB of address space.
+[[containers]]
+class_name = "SandboxContainer"
+image = "../sandbox/Dockerfile"
+instance_type = "standard-1"
+max_instances = 2
+
+[[durable_objects.bindings]]
+name = "SANDBOX"
+class_name = "SandboxContainer"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["RunObject", "EngineContainer"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["SandboxContainer"]
