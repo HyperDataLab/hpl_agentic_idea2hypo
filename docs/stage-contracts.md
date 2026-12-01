@@ -33,7 +33,8 @@ this run and every listed file still matches its hash.
 | 8 | `HYPOTHESIS_GEN` | `stage-07/synthesis.json`, cards | `hypotheses.json`, `hypotheses.md`, `perspectives/`, `novelty_report.json` (when `research.novelty_check`) | `INVALID_HYPOTHESES` |
 | 9 | `ARGUMENT_MAP` | `stage-08/hypotheses.json`, `stage-07/synthesis.json` | `argument_map.json`, `semantic_graph.json`, `research_canvas.json` | `INVALID_ARGUMENT_MAP` |
 
-Stage 9 is the end of the pipeline. Other failure codes a run can end with:
+Stage 9 is the end of the research pipeline. Stages 10 to 12 belong to stage-2 experiment runs, which
+are separate runs; their contract is [stage2-experiments.md](stage2-experiments.md). Other failure codes a run can end with:
 `TOPIC_NOT_RESEARCHABLE` (stage 1), `TOPIC_BELOW_THRESHOLD` (stage 2, overall topic score below
 `research.min_topic_score`), `NO_CARDS` (stage 6), `NO_PERSPECTIVES` (stage 8),
 `LLM_OUTPUT_INVALID` (model output still invalid after repair), `LLM_CONFIG`, `LLM_TIMEOUT`,

@@ -17,8 +17,12 @@ the entry points.
 * Each knowledge card states what it was built from (`evidence_scope` `abstract` or `full_text`,
   `fulltext_source` `paperlab_model`, `lab_pdf` or `abstract`); unknown fields are `null`.
 * The novelty report is a heuristic assessment against retrieved papers, not proof of novelty.
-* There are no experiment, code-generation or paper-writing stages. The pipeline ends at
-  stage 8.
+* The research pipeline ends at stage 9. A separate **stage-2 experiment run** (stages 10 to
+  12, [docs/stage2-experiments.md](docs/stage2-experiments.md)) tests one hypothesis of a finished
+  run with a small simulation: the model plans it and writes the code, the code runs in an isolated
+  sandbox container (never in the engine), and the estimate, interval and verdict are computed by
+  code. A simulation result is labelled "consistent / contradicted in simulation", never
+  "supported". There is no paper-writing stage here (see hpl_agentic_writer).
 
 ## Stages
 
