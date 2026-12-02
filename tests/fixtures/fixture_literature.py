@@ -80,9 +80,12 @@ class FixtureLiterature:
         papers: list[Paper] | None = None,
         *,
         source_errors: dict[str, str] | None = None,
+        rate_limited: tuple[str, ...] = (),
     ) -> None:
         self.papers = make_fixture_papers() if papers is None else papers
         self.source_errors = source_errors or {}
+        #: Sources reported as rate limited on every account (their errors stay in source_errors).
+        self.rate_limited = rate_limited
         self.calls: list[list[str]] = []
 
     async def search(self, queries: list[str], *, limit: int, year_min: int = 0) -> SearchReport:
@@ -90,6 +93,8 @@ class FixtureLiterature:
         report = SearchReport(per_source={"openalex": SourceStats(), "arxiv": SourceStats()})
         for name, message in self.source_errors.items():
             report.per_source.setdefault(name, SourceStats()).errors.append(message)
+        for name in self.rate_limited:
+            report.per_source.setdefault(name, SourceStats()).rate_limited += 1
         collected: list[Paper] = []
         for query in queries:
             report.per_query[query] = {"openalex": len(self.papers), "arxiv": 0}

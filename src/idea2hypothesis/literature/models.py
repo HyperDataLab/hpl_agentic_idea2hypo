@@ -231,14 +231,23 @@ class SourceStats:
     papers: int = 0
     errors: list[str] = field(default_factory=list)
     served_from_cache: int = 0
+    #: Requests refused for rate limits on every account of the source.
+    rate_limited: int = 0
+    #: Earliest UNIX time one of its accounts frees up (0: unknown or not quota-blocked).
+    retry_at: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "requests": self.requests,
             "papers": self.papers,
             "errors": list(self.errors),
             "served_from_cache": self.served_from_cache,
         }
+        if self.rate_limited:
+            out["rate_limited"] = self.rate_limited
+        if self.retry_at:
+            out["retry_at"] = self.retry_at
+        return out
 
 
 @dataclass

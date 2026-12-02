@@ -41,6 +41,7 @@ from idea2hypothesis.config import Config, LLMConfig
 from idea2hypothesis.experiment import runner as experiment
 from idea2hypothesis.experiment.sandbox import SandboxPort, build_sandbox
 from idea2hypothesis.literature.corpus import GatewayCorpora
+from idea2hypothesis.literature.credentials import WorkerAccounts, set_account_source
 from idea2hypothesis.literature.fulltext import GatewayFulltext
 from idea2hypothesis.literature.lab import LabGateway
 from idea2hypothesis.literature.search import build_literature, build_openalex
@@ -155,6 +156,15 @@ class RunService:
                 config.api.worker_url, os.environ.get(config.api.worker_key_env, "")
             )
         self.mirror = MirrorSync(self.store, mirror) if mirror is not None else None
+        if services is None and config.api.worker_url:
+            # The literature sources' accounts the lab entered in the app (rotated on quota).
+            set_account_source(
+                WorkerAccounts(
+                    config.api.worker_url,
+                    os.environ.get(config.api.worker_key_env, ""),
+                    transport=lab_transport,
+                )
+            )
         self._tasks: set[asyncio.Task[Any]] = set()
         self._started: dict[str, asyncio.Event] = {}
         self._create_lock = asyncio.Lock()

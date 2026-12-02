@@ -12,6 +12,7 @@ row then carries a ``graph`` entry, and ``search_meta.json`` a ``snowball`` entr
 from __future__ import annotations
 
 import re
+import time
 from typing import Any
 
 import httpx
@@ -22,6 +23,7 @@ from idea2hypothesis.literature.dedup import deduplicate
 from idea2hypothesis.literature.models import Paper, SearchReport, SourceStats, normalise_title
 from idea2hypothesis.literature.novelty import extract_keywords
 from idea2hypothesis.literature.snowball import SnowballResult, pick_seeds, snowball
+from idea2hypothesis.pipeline.control import PAUSE, RunInterrupted
 from idea2hypothesis.pipeline.models import StageContext
 from idea2hypothesis.stages.base import StageFailure
 from idea2hypothesis.storage.artifacts import ArtifactStore
@@ -29,6 +31,8 @@ from idea2hypothesis.storage.runs import utc_now
 
 STAGE = 4
 ANCHORS_FILE = "anchors.jsonl"
+#: Pause reason (prefix) of a run whose sources were all rate limited; resume searches again.
+RATE_LIMIT_PAUSE = "LITERATURE_RATE_LIMITED"
 
 
 def read_anchors(artifacts: ArtifactStore) -> dict[str, dict[str, Any]]:
@@ -66,6 +70,9 @@ def _merge_stats(total: dict[str, SourceStats], report: SearchReport) -> None:
         current.papers += stats.papers
         current.errors.extend(stats.errors)
         current.served_from_cache += stats.served_from_cache
+        current.rate_limited += stats.rate_limited
+        if stats.retry_at:
+            current.retry_at = min(current.retry_at or stats.retry_at, stats.retry_at)
 
 
 async def run(ctx: StageContext) -> list[str]:
@@ -169,6 +176,11 @@ async def run(ctx: StageContext) -> list[str]:
         ctx.artifacts.write_jsonl(STAGE, ANCHORS_FILE, anchor_rows)
     if not unique:
         ctx.artifacts.write_json(STAGE, "search_meta.json", meta)
+        limited = rate_limit_reason(per_source)
+        if limited:
+            # Not the topic's fault: pause so the person can add an account or wait, then resume.
+            await ctx.progress("rate_limited", message=limited)
+            raise RunInterrupted(PAUSE, limited)
         raise StageFailure(
             "NO_LITERATURE",
             "no papers were retrieved from any configured source"
@@ -190,6 +202,27 @@ async def run(ctx: StageContext) -> list[str]:
     if failed_sources:
         warnings.append(f"no results from: {', '.join(sorted(failed_sources))}")
     return warnings
+
+
+def rate_limit_reason(per_source: dict[str, SourceStats]) -> str:
+    """The pause message when the search found nothing because sources were rate limited.
+
+    Empty when no source was rate limited (then the topic really has no literature).
+    """
+    limited = {name: s for name, s in per_source.items() if s.rate_limited}
+    if not limited:
+        return ""
+    names = ", ".join(sorted(limited))
+    waits = [s.retry_at for s in limited.values() if s.retry_at]
+    when = ""
+    if waits:
+        clock = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(min(waits)))
+        when = f" The first account frees up at {clock}."
+    return (
+        f"{RATE_LIMIT_PAUSE}: no papers were retrieved because the sources hit their rate limits "
+        f"({names}).{when} Add another account in Settings > Literature sources, or wait, then "
+        "resume the run: the search starts again from the saved queries."
+    )
 
 
 def _row(paper: Paper, graph: SnowballResult | None) -> dict[str, Any]:
