@@ -10,6 +10,7 @@ from typing import Any
 
 import httpx
 
+from idea2hypothesis.literature.credentials import EnvAccounts, SourceAccount, accounts_for
 from idea2hypothesis.literature.models import (
     Author,
     Paper,
@@ -20,7 +21,7 @@ from idea2hypothesis.literature.providers.http import (
     ProviderError,
     RateSpacer,
     Sleep,
-    request_with_retry,
+    request_rotating,
 )
 
 logger = logging.getLogger(__name__)
@@ -48,8 +49,7 @@ class OpenAlexProvider:
         sleep: Sleep = asyncio.sleep,
     ) -> None:
         self._client = client
-        self._email = email
-        self._api_key = api_key
+        self._env = EnvAccounts(openalex_api_key=api_key, openalex_email=email)
         self._timeout = timeout
         self._max_retries = max_retries
         self._sleep = sleep
@@ -99,20 +99,27 @@ class OpenAlexProvider:
         return papers
 
     async def _works(self, params: dict[str, Any]) -> list[Paper]:
-        if self._email:
-            params["mailto"] = self._email
-        if self._api_key:
-            params["api_key"] = self._api_key
-        agent = (
-            f"idea2hypothesis/0.1 (mailto:{self._email})" if self._email else "idea2hypothesis/0.1"
-        )
-        response = await request_with_retry(
+        def prepare(account: SourceAccount) -> dict[str, Any]:
+            # mailto puts the request in OpenAlex's polite pool; api_key gives it its own quota.
+            sent = dict(params)
+            if account.email:
+                sent["mailto"] = account.email
+            if account.api_key:
+                sent["api_key"] = account.api_key
+            agent = (
+                f"idea2hypothesis/0.1 (mailto:{account.email})"
+                if account.email
+                else "idea2hypothesis/0.1"
+            )
+            return {"params": sent, "headers": {"Accept": "application/json", "User-Agent": agent}}
+
+        response = await request_rotating(
             self._client,
             "GET",
             BASE_URL,
             provider=self.name,
-            params=params,
-            headers={"Accept": "application/json", "User-Agent": agent},
+            accounts=await accounts_for(self.name, self._env),
+            prepare=prepare,
             max_retries=self._max_retries,
             timeout=self._timeout,
             spacer=self._spacer,

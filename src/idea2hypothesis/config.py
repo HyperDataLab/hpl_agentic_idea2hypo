@@ -30,6 +30,8 @@ LAB_LITERATURE_SOURCES = ("lab_kg", "sciatlas")
 #: Former sources still accepted in configs and run snapshots, then ignored with a log line.
 #: ``paperlab_corpus``: PaperLab corpora are anchor papers read in full text, not a search source.
 DEPRECATED_LITERATURE_SOURCES = ("paperlab_corpus",)
+#: Sources searched for a query only when every main source came back empty or failed.
+FALLBACK_LITERATURE_SOURCES = ("crossref", "semantic_scholar", "arxiv", "openalex")
 
 
 class ConfigError(ValueError):
@@ -86,6 +88,8 @@ class LLMConfig:
 @dataclass(frozen=True)
 class LiteratureConfig:
     sources: tuple[str, ...] = LITERATURE_SOURCES
+    #: Searched for a query only when the main sources found nothing (rate limits, outages).
+    fallback_sources: tuple[str, ...] = ()
     max_results_per_query: int = 20
     inter_query_delay_sec: float = 1.0
     timeout_sec: float = 30.0
@@ -330,8 +334,18 @@ def _parse_literature(data: Any) -> LiteratureConfig:
             )
     if not sources:
         raise ConfigError("literature.sources: at least one source is required")
+    fallback = tuple(
+        s for s in r.str_list("fallback_sources", d.fallback_sources) if s not in sources
+    )
+    for source in fallback:
+        if source not in FALLBACK_LITERATURE_SOURCES:
+            raise ConfigError(
+                f"literature.fallback_sources: unknown source {source!r}, "
+                f"expected {list(FALLBACK_LITERATURE_SOURCES)}"
+            )
     cfg = LiteratureConfig(
         sources=sources,
+        fallback_sources=fallback,
         max_results_per_query=r.int("max_results_per_query", d.max_results_per_query, minimum=1),
         inter_query_delay_sec=r.float(
             "inter_query_delay_sec", d.inter_query_delay_sec, minimum=0.0

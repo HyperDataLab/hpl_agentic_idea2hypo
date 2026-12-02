@@ -25,6 +25,9 @@ interface Env {
   S2_API_KEY?: string;
   /** Optional secret: OpenAlex key (free; without it all runs share $0.10/day of OpenAlex per IP). */
   OPENALEX_API_KEY?: string;
+  /** Optional var: a contact email sent to OpenAlex as mailto with the env key. Keys and emails are normally set
+   * in the app (Settings › Sources, D1 source_accounts); the engine adds these env ones after the app's. */
+  OPENALEX_MAILTO?: string;
   /** Local development: the engine's address (a venv or Docker on this machine) instead of the container. */
   ENGINE_URL?: string;
   /** Optional secret: ElevenLabs key for spoken step explanations (`wrangler secret put ELEVENLABS_API_KEY`). */
@@ -60,6 +63,7 @@ export class EngineContainer extends Container<Env> {
       I2H_WORKER_KEY: env.ENGINE_KEY,
       ...(env.S2_API_KEY ? { S2_API_KEY: env.S2_API_KEY } : {}),
       ...(env.OPENALEX_API_KEY ? { OPENALEX_API_KEY: env.OPENALEX_API_KEY } : {}),
+      ...(env.OPENALEX_MAILTO ? { OPENALEX_MAILTO: env.OPENALEX_MAILTO } : {}),
     };
   }
 }

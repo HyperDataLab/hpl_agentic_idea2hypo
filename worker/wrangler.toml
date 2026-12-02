@@ -19,10 +19,16 @@ NARRATOR_VOICE = "Jm5cgWlt6F9yZdt6v8PC"
 # A voice per agent in a dialogue, {role: id or name}; a role left out speaks with the narrator's voice.
 # ElevenLabs premade voices, until the lab picks Vietnamese ones; the app's own choices override these.
 AGENT_VOICES = '{"pi":"pNInz6obpgDQGcFmaJgB","librarian":"EXAVITQu4vr4xnSDxMaL","strategist":"ErXwobaYiN019PkySvjV","theorist":"TxGEqnHWrfWFTfGW9XjX","methodologist":"MF3mGyEYCl7XYWbV9V6O","skeptic":"VR6AewLTigWG4xSOukaG","reviewer":"AZnzlk1XvdvUeBnXmlld","steward":"yoZ06aMxZJJ28mfd3POQ","interpreter":"21m00Tcm4TlvDq8ikWAM","reporter":"21m00Tcm4TlvDq8ikWAM"}'
+# Optional: a contact email sent to OpenAlex as mailto together with OPENALEX_API_KEY (only when set).
+# OPENALEX_MAILTO = "someone@hyperdatalab.org"
 # Secrets (owner sets them; never [vars]):
 #   npx wrangler secret put ENGINE_KEY      random 32+ bytes, shared with the engine container
 #   npx wrangler secret put S2_API_KEY      optional, Semantic Scholar
 #   npx wrangler secret put OPENALEX_API_KEY optional, OpenAlex (free key: openalex.org/settings/api)
+# Literature source keys and emails (OpenAlex, Semantic Scholar, Crossref) are now normally set in the app,
+# Settings › Sources, several accounts per source (D1 table source_accounts, migration 0003); the engine reads
+# them from GET /internal/settings/sources and tries the env ones above last. 0003 needs, once:
+#   npx wrangler d1 migrations apply i2h --remote
 #   npx wrangler secret put ELEVENLABS_API_KEY   optional, audio for the step explanations
 
 # The lab's shared bucket: this Worker writes under i2h/ and reads Paper Fetch Hub's papers/.

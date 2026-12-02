@@ -6,7 +6,7 @@ from pathlib import Path
 
 from idea2hypothesis.llm.models import LLMResponseError, LLMTimeout
 from idea2hypothesis.pipeline.models import RunStatus
-from idea2hypothesis.pipeline.runner import run_pipeline
+from idea2hypothesis.pipeline.runner import resume_pipeline, run_pipeline
 from tests.conftest import make_services, request
 from tests.fixtures import FixtureLiterature, FixtureLLM
 
@@ -33,6 +33,28 @@ async def test_empty_literature_stops_at_stage_4(tmp_path: Path) -> None:
     assert not art.exists(4, "candidates.jsonl")  # no synthetic papers
     meta = art.read_json(4, "search_meta.json")
     assert meta["unique"] == 0 and meta["errors"]
+
+
+async def test_rate_limited_sources_pause_the_run_and_resume_searches_again(
+    tmp_path: Path,
+) -> None:
+    limited = FixtureLiterature(
+        papers=[],
+        source_errors={"openalex": "'q': openalex: HTTP 429 (rate limited); quota exhausted"},
+        rate_limited=("openalex",),
+    )
+    services = make_services(tmp_path, literature=limited, review={"mode": "auto"})
+    result = await run_pipeline(request(), services)
+
+    assert result.status is RunStatus.PAUSED  # not failed: the topic is not to blame
+    record = services.store.read_run(result.run_id)
+    assert record["pause_reason"].startswith("LITERATURE_RATE_LIMITED")
+    assert "Literature sources" in record["pause_reason"]
+
+    services.literature = FixtureLiterature()  # an account was added, or the quota came back
+    resumed = await resume_pipeline(result.run_id, services)
+    assert resumed.status is RunStatus.COMPLETED
+    assert 4 in resumed.completed_stages
 
 
 async def test_rejecting_every_paper_stops_at_stage_5(tmp_path: Path) -> None:

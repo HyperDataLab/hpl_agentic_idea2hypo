@@ -8,13 +8,14 @@ from typing import Any
 
 import httpx
 
+from idea2hypothesis.literature.credentials import EnvAccounts, SourceAccount, accounts_for
 from idea2hypothesis.literature.models import Author, Paper, SourceRecord, normalise_doi
 from idea2hypothesis.literature.providers.http import (
     CircuitBreaker,
     ProviderError,
     RateSpacer,
     Sleep,
-    request_with_retry,
+    request_rotating,
 )
 
 logger = logging.getLogger(__name__)
@@ -40,6 +41,9 @@ class SemanticScholarProvider:
     ) -> None:
         self._client = client
         self._api_key = api_key
+        self._env = EnvAccounts(s2_api_key=api_key)
+        self._keyed_retries = max_retries
+        self._account_breakers: dict[str, CircuitBreaker] = {}
         self._timeout = timeout
         self._sleep = sleep
         # With a key S2 allows 1 request/s. Without one the run shares S2's public pool, which
@@ -62,25 +66,45 @@ class SemanticScholarProvider:
         }
         if year_min > 0:
             params["year"] = f"{year_min}-"
-        headers = {"Accept": "application/json"}
-        if self._api_key:
-            headers["x-api-key"] = self._api_key
+        accounts = await accounts_for(self.name, self._env)
+        keyed = any(a.api_key for a in accounts)
+
+        def prepare(account: SourceAccount) -> dict[str, Any]:
+            if not account.api_key:
+                # The public pool: the breaker stops S2 for the run after its first 429.
+                return {
+                    "params": params,
+                    "headers": {"Accept": "application/json"},
+                    "max_retries": self._max_retries,
+                    "breaker": self.breaker,
+                }
+            if account.id == "env" and self._api_key:
+                breaker = self.breaker  # the key this provider was built with
+            else:
+                breaker = self._account_breakers.setdefault(
+                    account.id, CircuitBreaker(f"semantic_scholar [{account.id}]")
+                )
+            return {
+                "params": params,
+                "headers": {"Accept": "application/json", "x-api-key": account.api_key},
+                "max_retries": self._keyed_retries,
+                "breaker": breaker,
+            }
+
         try:
-            response = await request_with_retry(
+            response = await request_rotating(
                 self._client,
                 "GET",
                 BASE_URL,
                 provider=self.name,
-                params=params,
-                headers=headers,
-                max_retries=self._max_retries,
+                accounts=accounts,
+                prepare=prepare,
                 timeout=self._timeout,
-                breaker=self.breaker,
                 spacer=self._spacer,
                 sleep=self._sleep,
             )
         except ProviderError as exc:
-            if self._api_key:
+            if keyed:
                 raise
             raise ProviderError(
                 f"{exc} (no API key: set S2_API_KEY for a quota of its own)"

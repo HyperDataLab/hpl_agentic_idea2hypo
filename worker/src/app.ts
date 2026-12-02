@@ -15,15 +15,30 @@
 //   POST /v1/projects/:p/runs/:r/gates/:gateId
 //   GET  /v1/projects/:p/runs/:r/artifacts/<stage-NN/...>
 //   POST /v1/projects/:p/runs/:r/narration[/:scriptKey/audio/:i]   spoken explanation of a step (narration.ts)
+// Lab-wide settings (any signed-in lab member reads and edits them; sourceSettings.ts):
+//   GET  /v1/settings/sources                      literature sources with their accounts (keys only as a hint)
+//   POST /v1/settings/sources/:source/accounts     add an account (API key / email)
+//   PATCH|DELETE /v1/settings/sources/:source/accounts/:id
 // Internal routes (the engine container; X-Service-Key = ENGINE_KEY):
 //   POST /internal/runs/:r/events                  event delivery (DeliveryManager)
 //   GET|PUT /internal/runs/:engineRunId/files[/<path>]   run-file mirror in R2
 //   *    /internal/runs/:r/lab/<route>             lab services with the newest token of the run
 //   POST /internal/runs/:r/sandbox/exec            run experiment code in the run's SandboxContainer
+//   GET  /internal/settings/sources                the enabled source accounts, keys included, in rotation order
 import { emailAllowed, sameSecret, NotAllowedError, type Identity } from './auth';
 import { doiKey } from './doiKey';
 import { FINISHED, type RunMeta } from './runLog';
 import { narrationRoute, type NarrationDeps } from './narration';
+import {
+  MAX_ACCOUNTS_PER_SOURCE,
+  MAX_API_KEY,
+  MAX_EMAIL,
+  MAX_LABEL,
+  SOURCES,
+  publicAccount,
+  sourceInfo,
+  type SourceInfo,
+} from './sourceSettings';
 import { PROJECT_STATUSES, RUN_KINDS, normalEmail, type ProjectStatus, type RunKind, type Store } from './store';
 
 export interface StoredObject {
@@ -67,6 +82,8 @@ export interface Deps {
   internalBase: string;
   newId(): string;
   newProjectId(): string;
+  /** Ids of literature source accounts; by default `acct-<uuid>`. */
+  newAccountId?(): string;
   wait?(ms: number): Promise<void>;
   keepEngineAwake?(): void;
   /** Spoken explanations of a run's steps (narration.ts); absent, the routes answer 404. */
@@ -478,6 +495,115 @@ async function project(deps: Deps, request: Request, who: Identity, projectId: s
   return json(200, await deps.store.getProject(projectId));
 }
 
+// ---------------------------------------------------------------------------------------------------
+// Literature source accounts (lab-wide settings)
+// ---------------------------------------------------------------------------------------------------
+
+const ACCOUNT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{2,80}$/;
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+// Keys go into headers and query strings: printable ASCII, no spaces.
+const API_KEY = /^[\x21-\x7e]*$/;
+
+function invalid(message: string): never {
+  throw new HttpError(422, 'invalid', message);
+}
+
+/** The account fields of a POST or PATCH body, checked and trimmed; a field left out stays undefined. */
+function accountFields(body: Record<string, unknown>) {
+  const textField = (field: string, max: number): string | undefined => {
+    const value = body[field];
+    if (value === undefined) return undefined;
+    if (typeof value !== 'string') invalid(`${field} must be text`);
+    const trimmed = value.trim();
+    if (trimmed.length > max) invalid(`${field} is longer than ${max} characters`);
+    return trimmed;
+  };
+  const label = textField('label', MAX_LABEL);
+  const email = textField('email', MAX_EMAIL)?.toLowerCase();
+  if (email && !EMAIL.test(email)) invalid('email is not an email address');
+  const apiKey = textField('api_key', MAX_API_KEY);
+  if (apiKey && !API_KEY.test(apiKey)) invalid('api_key must be printable characters without spaces');
+  if (body.enabled !== undefined && typeof body.enabled !== 'boolean') invalid('enabled must be true or false');
+  const enabled = body.enabled as boolean | undefined;
+  let position: number | undefined;
+  if (body.position !== undefined) {
+    if (typeof body.position !== 'number' || !Number.isInteger(body.position) || body.position < 0 || body.position > 1000)
+      invalid('position is an integer from 0 to 1000');
+    position = body.position;
+  }
+  return { label, email, apiKey, enabled, position };
+}
+
+/** An account must hold what its source needs: the required fields, or else at least one field. */
+function checkUsable(source: SourceInfo, account: { email: string; apiKey: string }) {
+  const filled = { email: account.email, api_key: account.apiKey };
+  const missing = source.required.filter((field) => !filled[field]);
+  if (missing.length) invalid(`a ${source.name} account needs ${missing.join(' and ')}`);
+  if (!source.fields.some((field) => filled[field])) invalid(`a ${source.name} account needs ${source.fields.join(' or ')}`);
+}
+
+async function sourceSettings(deps: Deps, request: Request, rest: string[]): Promise<Response> {
+  // rest: [] | [source, 'accounts', id?]
+  const [sourceId, accounts, accountId, ...extra] = rest;
+  const who = await caller(deps, request);
+  if (sourceId === undefined) {
+    if (request.method !== 'GET') throw new HttpError(405, 'method_not_allowed');
+    const all = await deps.store.listSourceAccounts();
+    return json(200, {
+      sources: SOURCES.map((source) => ({
+        ...source,
+        accounts: all.filter((account) => account.source === source.id).map(publicAccount),
+      })),
+    });
+  }
+  const source = sourceInfo(sourceId);
+  if (!source || accounts !== 'accounts' || extra.length) throw new HttpError(404, 'not_found');
+  if (!source.accounts_allowed) throw new HttpError(422, 'no_accounts', `${source.name} needs no account`);
+  if (accountId === undefined) {
+    if (request.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
+    const fields = accountFields(await readJson(request));
+    const account = { email: fields.email ?? '', apiKey: fields.apiKey ?? '' };
+    checkUsable(source, account);
+    if ((await deps.store.countSourceAccounts(source.id)) >= MAX_ACCOUNTS_PER_SOURCE)
+      throw new HttpError(422, 'too_many_accounts', `at most ${MAX_ACCOUNTS_PER_SOURCE} accounts per source`);
+    const created = await deps.store.createSourceAccount({
+      id: deps.newAccountId?.() ?? `acct-${crypto.randomUUID()}`,
+      source: source.id,
+      label: fields.label ?? '',
+      ...account,
+      enabled: fields.enabled ?? true,
+      createdBy: who.email,
+    });
+    if (fields.position !== undefined) {
+      await deps.store.updateSourceAccount(created.id, { position: fields.position }, who.email);
+      return json(201, publicAccount((await deps.store.getSourceAccount(created.id)) ?? created));
+    }
+    return json(201, publicAccount(created));
+  }
+  if (!ACCOUNT_ID.test(accountId)) throw new HttpError(404, 'not_found');
+  const found = await deps.store.getSourceAccount(accountId);
+  if (!found || found.source !== source.id) throw new HttpError(404, 'not_found', 'account not found');
+  if (request.method === 'DELETE') {
+    await deps.store.deleteSourceAccount(accountId);
+    return new Response(null, { status: 204 });
+  }
+  if (request.method !== 'PATCH') throw new HttpError(405, 'method_not_allowed');
+  const fields = accountFields(await readJson(request));
+  // api_key left out keeps the key; "" clears it.
+  checkUsable(source, { email: fields.email ?? found.email, apiKey: fields.apiKey ?? found.api_key });
+  await deps.store.updateSourceAccount(accountId, fields, who.email);
+  return json(200, publicAccount((await deps.store.getSourceAccount(accountId)) ?? found));
+}
+
+/** The engine's view: enabled accounts with their keys, per source, in the order to try them. */
+async function sourceAccountsForEngine(deps: Deps): Promise<Response> {
+  const sources: Record<string, { id: string; email: string; api_key: string }[]> = {};
+  for (const source of SOURCES) if (source.accounts_allowed) sources[source.id] = [];
+  for (const account of await deps.store.enabledSourceAccounts())
+    sources[account.source]?.push({ id: account.id, email: account.email, api_key: account.api_key });
+  return json(200, { sources });
+}
+
 async function publicRoute(deps: Deps, request: Request, parts: string[]): Promise<Response> {
   // parts: ['v1', 'projects', p?, 'runs' | 'members'?, r?, action?, gateId?]
   const [, , projectId, runs, runId, action, ...rest] = parts;
@@ -680,6 +806,10 @@ async function sandboxExec(deps: Deps, request: Request, runId: string): Promise
 async function internalRoute(deps: Deps, request: Request, parts: string[]): Promise<Response> {
   if (!sameSecret(request.headers.get('x-service-key') ?? '', deps.engineKey))
     throw new HttpError(401, 'unauthenticated');
+  if (parts[1] === 'settings' && parts[2] === 'sources' && parts.length === 3) {
+    if (request.method !== 'GET') throw new HttpError(405, 'method_not_allowed');
+    return sourceAccountsForEngine(deps);
+  }
   // parts: ['internal', 'runs', id, kind, ...rest]
   const [, runs, id, kind, ...rest] = parts;
   if (runs !== 'runs' || !id || !ID.test(id)) throw new HttpError(404, 'not_found');
@@ -705,6 +835,8 @@ export async function handle(deps: Deps, request: Request): Promise<Response> {
   try {
     if (parts[0] === 'internal') response = await internalRoute(deps, request, parts);
     else if (parts[0] === 'v1' && parts[1] === 'projects') response = await publicRoute(deps, request, parts);
+    else if (parts[0] === 'v1' && parts[1] === 'settings' && parts[2] === 'sources')
+      response = await sourceSettings(deps, request, parts.slice(3));
     else if (url.pathname === '/health') response = json(200, { status: 'ok' });
     else throw new HttpError(404, 'not_found');
   } catch (error) {

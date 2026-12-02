@@ -20,7 +20,9 @@ from idea2hypothesis.literature.lab import LabGateway
 from idea2hypothesis.literature.models import Paper, SearchReport, SourceStats
 from idea2hypothesis.literature.providers.arxiv import BASE_URL as ARXIV_URL
 from idea2hypothesis.literature.providers.arxiv import ArxivProvider
-from idea2hypothesis.literature.providers.http import ProviderError
+from idea2hypothesis.literature.providers.crossref import BASE_URL as CROSSREF_URL
+from idea2hypothesis.literature.providers.crossref import CrossrefProvider
+from idea2hypothesis.literature.providers.http import ProviderError, QuotaExhausted, RateLimited
 from idea2hypothesis.literature.providers.lab_sources import LabKgProvider, SciAtlasProvider
 from idea2hypothesis.literature.providers.openalex import BASE_URL as OPENALEX_URL
 from idea2hypothesis.literature.providers.openalex import OpenAlexProvider
@@ -33,6 +35,7 @@ SOURCE_INFO: dict[str, tuple[str, str]] = {
     "openalex": ("OpenAlex", OPENALEX_URL),
     "semantic_scholar": ("Semantic Scholar", S2_URL),
     "arxiv": ("arXiv", ARXIV_URL),
+    "crossref": ("Crossref", CROSSREF_URL),
     "lab_kg": (
         "Lab KG (HyperDataLab)",
         "https://paperlab-pdf-worker.hyperdatalab.workers.dev/v1/kg",
@@ -92,10 +95,13 @@ class MultiSourceSearch:
         inter_query_delay: float = 1.0,
         cache: FileCache | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        fallbacks: Sequence[Provider] = (),
     ) -> None:
         if not providers:
             raise ValueError("at least one literature provider is required")
         self._providers = list(providers)
+        #: Asked for a query only when every main provider found nothing for it.
+        self._fallbacks = list(fallbacks)
         self._delay = inter_query_delay
         self._cache = cache
         self._sleep = sleep
@@ -107,10 +113,19 @@ class MultiSourceSearch:
             if index > 0 and self._delay > 0:
                 await self._sleep(self._delay)
             counts = report.per_query.setdefault(query, {})
+            found = 0
             for provider in self._providers:
                 papers = await self._query_provider(provider, query, limit, year_min, report)
                 counts[provider.name] = len(papers)
                 collected.extend(papers)
+                found += len(papers)
+            for provider in self._fallbacks if not found else ():
+                report.per_source.setdefault(provider.name, SourceStats())
+                papers = await self._query_provider(provider, query, limit, year_min, report)
+                counts[provider.name] = len(papers)
+                collected.extend(papers)
+                if papers:
+                    break
         report.raw_count = len(collected)
         titled = [p for p in collected if p.title.strip()]
         report.dropped_without_title = len(collected) - len(titled)
@@ -129,6 +144,10 @@ class MultiSourceSearch:
             papers = await provider.search(query, limit=limit, year_min=year_min)
         except ProviderError as exc:
             stats.errors.append(f"{query!r}: {exc}")
+            if isinstance(exc, RateLimited):
+                stats.rate_limited += 1
+            if isinstance(exc, QuotaExhausted):
+                stats.retry_at = min(stats.retry_at or exc.until, exc.until)
             cached = self._cache.get(provider.name, query, limit, year_min) if self._cache else None
             if cached:
                 stats.served_from_cache += len(cached)
@@ -148,6 +167,11 @@ def _common(cfg: LiteratureConfig, sleep: Callable[[float], Awaitable[None]]) ->
     return {"timeout": cfg.timeout_sec, "max_retries": cfg.max_retries, "sleep": sleep}
 
 
+def contact_email(cfg: LiteratureConfig) -> str:
+    """The configured contact email, else ``OPENALEX_MAILTO`` (OpenAlex, Crossref polite pools)."""
+    return cfg.openalex_email or os.environ.get("OPENALEX_MAILTO", "")
+
+
 def build_openalex(
     cfg: LiteratureConfig,
     *,
@@ -157,7 +181,7 @@ def build_openalex(
     """The OpenAlex client (also used to resolve PaperLab corpus members)."""
     return OpenAlexProvider(
         client or httpx.AsyncClient(timeout=cfg.timeout_sec, follow_redirects=True),
-        email=cfg.openalex_email,
+        email=contact_email(cfg),
         api_key=os.environ.get(cfg.openalex_api_key_env, "") if cfg.openalex_api_key_env else "",
         **_common(cfg, sleep),
     )
@@ -182,28 +206,37 @@ def build_literature(
     def openalex() -> OpenAlexProvider:
         return build_openalex(cfg, client=http, sleep=sleep)
 
-    providers: list[Provider] = []
-    for name in cfg.sources:
+    def build(name: str) -> Provider | None:
         if name in LAB_SOURCES and gateway is None:
             logger.warning("literature source %s needs the Worker gateway; skipped", name)
-            continue
+            return None
         if name == "openalex":
-            providers.append(openalex())
-        elif name == "lab_kg" and gateway is not None:
-            providers.append(LabKgProvider(gateway))
-        elif name == "sciatlas" and gateway is not None:
-            providers.append(SciAtlasProvider(gateway, openalex()))
-        elif name == "semantic_scholar":
-            providers.append(
-                SemanticScholarProvider(
-                    http,
-                    api_key=os.environ.get(cfg.s2_api_key_env, "") if cfg.s2_api_key_env else "",
-                    **common,
-                )
+            return openalex()
+        if name == "lab_kg" and gateway is not None:
+            return LabKgProvider(gateway)
+        if name == "sciatlas" and gateway is not None:
+            return SciAtlasProvider(gateway, openalex())
+        if name == "semantic_scholar":
+            return SemanticScholarProvider(
+                http,
+                api_key=os.environ.get(cfg.s2_api_key_env, "") if cfg.s2_api_key_env else "",
+                **common,
             )
-        elif name == "arxiv":
-            providers.append(ArxivProvider(http, **common))
+        if name == "arxiv":
+            return ArxivProvider(http, **common)
+        if name == "crossref":
+            return CrossrefProvider(http, email=contact_email(cfg), **common)
+        return None
+
+    providers = [p for p in (build(n) for n in cfg.sources) if p is not None]
+    fallbacks = [
+        p for p in (build(n) for n in cfg.fallback_sources if n not in cfg.sources) if p is not None
+    ]
     cache = FileCache(cache_root / "literature") if cfg.cache and cache_root else None
     return MultiSourceSearch(
-        providers, inter_query_delay=cfg.inter_query_delay_sec, cache=cache, sleep=sleep
+        providers,
+        inter_query_delay=cfg.inter_query_delay_sec,
+        cache=cache,
+        sleep=sleep,
+        fallbacks=fallbacks,
     )

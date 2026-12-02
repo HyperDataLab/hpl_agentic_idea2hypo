@@ -335,3 +335,102 @@ def test_build_literature_reads_keys_from_the_named_environment_variables(
     names: list[Any] = [p.name for p in search._providers]
     assert names == ["semantic_scholar", "arxiv"]
     assert search._providers[0]._api_key == "s2-secret"
+
+
+# ---------------------------------------------------------------------------
+# Accounts: rotation on quota, process-wide blocks, fallback sources
+# ---------------------------------------------------------------------------
+
+
+class _Accounts:
+    def __init__(self, rows: dict[str, list[tuple[str, str, str]]]) -> None:
+        from idea2hypothesis.literature.credentials import SourceAccount
+
+        self.rows = {k: [SourceAccount(*r) for r in v] for k, v in rows.items()}
+
+    async def accounts(self, source: str):  # type: ignore[no-untyped-def]
+        return list(self.rows.get(source, []))
+
+
+async def test_openalex_moves_to_the_next_account_when_a_quota_is_spent() -> None:
+    from idea2hypothesis.literature.credentials import set_account_source
+
+    set_account_source(
+        _Accounts({"openalex": [("app:a", "key-a", "a@lab.org"), ("app:b", "key-b", "b@lab.org")]})
+    )
+    seen: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        key, mailto = request.url.params.get("api_key", ""), request.url.params.get("mailto", "")
+        seen.append((key, mailto))
+        if key == "key-a":
+            return httpx.Response(429, headers={"Retry-After": "34825"})
+        return httpx.Response(200, json=OPENALEX_PAYLOAD)
+
+    provider = OpenAlexProvider(client_for(handler), sleep=no_sleep, min_interval=0)
+    assert await provider.search("q", limit=5)
+    assert seen == [("key-a", "a@lab.org"), ("key-b", "b@lab.org")]
+    assert await provider.search("q2", limit=5)
+    assert seen[2:] == [("key-b", "b@lab.org")]  # account a stays blocked: no request sent
+
+
+async def test_every_account_out_of_quota_is_one_clear_error() -> None:
+    from idea2hypothesis.literature.credentials import set_account_source
+    from idea2hypothesis.literature.providers.http import QuotaExhausted
+
+    set_account_source(_Accounts({"openalex": [("app:a", "key-a", ""), ("app:b", "key-b", "")]}))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, headers={"Retry-After": "40000"})
+
+    provider = OpenAlexProvider(client_for(handler), sleep=no_sleep, min_interval=0)
+    with pytest.raises(QuotaExhausted, match="all 2 accounts rate limited") as caught:
+        await provider.search("q", limit=5)
+    assert caught.value.until > 0
+    assert "key-a" not in str(caught.value)  # keys never appear in errors
+
+
+async def test_fallback_source_is_asked_only_when_the_main_ones_find_nothing() -> None:
+    from idea2hypothesis.literature.providers.http import QuotaExhausted
+
+    class Main:
+        name = "openalex"
+
+        async def search(self, query: str, *, limit: int, year_min: int = 0) -> list[Paper]:
+            raise QuotaExhausted("openalex: quota exhausted", retry_after=100.0, until=1e9)
+
+    class Fallback:
+        name = "crossref"
+        calls = 0
+
+        async def search(self, query: str, *, limit: int, year_min: int = 0) -> list[Paper]:
+            Fallback.calls += 1
+            return [Paper(paper_id="", title=f"Found for {query}")]
+
+    search = MultiSourceSearch([Main()], inter_query_delay=0, fallbacks=[Fallback()])
+    report = await search.search(["a", "b"], limit=5)
+    assert sorted(p.title for p in report.papers) == ["Found for a", "Found for b"]
+    assert Fallback.calls == 2
+    assert report.per_source["openalex"].rate_limited == 2
+    assert report.per_source["openalex"].retry_at == 1e9
+    assert report.per_query["a"] == {"openalex": 0, "crossref": 1}
+
+
+def test_crossref_work_is_parsed() -> None:
+    from idea2hypothesis.literature.providers.crossref import parse_work
+
+    paper = parse_work(
+        {
+            "DOI": "10.1000/XYZ",
+            "title": ["Staleness-aware <i>federated</i> learning"],
+            "author": [{"given": "Ada", "family": "Lovelace"}],
+            "issued": {"date-parts": [[2023, 5]]},
+            "container-title": ["J. Things"],
+            "is-referenced-by-count": 7,
+            "abstract": "<jats:p>Short &amp; sweet.</jats:p>",
+            "type": "journal-article",
+        }
+    )
+    assert paper.title == "Staleness-aware federated learning"
+    assert paper.doi == "10.1000/xyz" and paper.year == 2023 and paper.citation_count == 7
+    assert paper.abstract == "Short & sweet." and paper.authors[0].name == "Ada Lovelace"

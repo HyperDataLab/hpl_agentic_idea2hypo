@@ -35,11 +35,12 @@ llm:
 
 literature:
   sources: [openalex, semantic_scholar, arxiv]
+  fallback_sources: [crossref]   # only for a query the sources above found nothing for
   max_results_per_query: 20
   inter_query_delay_sec: 1.0
   timeout_sec: 30
   max_retries: 3
-  openalex_email: ""
+  openalex_email: ""             # contact email (polite pools); else env OPENALEX_MAILTO
   openalex_api_key_env: ""
   s2_api_key_env: S2_API_KEY
   cache: false

@@ -121,6 +121,26 @@ function toRun(row: RunRow): RunRecord {
   };
 }
 
+/** An account of a literature source (sourceSettings.ts), with its key: only the Worker and the engine see this. */
+export interface SourceAccountRecord {
+  id: string;
+  source: string;
+  label: string;
+  email: string;
+  api_key: string;
+  enabled: boolean;
+  position: number;
+  created_by: string;
+  updated_by: string;
+  created_at: string;
+  updated_at: string;
+}
+interface SourceAccountRow extends Omit<SourceAccountRecord, 'enabled'> {
+  enabled: number;
+}
+
+const toSourceAccount = (row: SourceAccountRow): SourceAccountRecord => ({ ...row, enabled: Boolean(row.enabled) });
+
 export const normalEmail = (email: string) => email.trim().toLowerCase();
 
 export class Store {
@@ -291,5 +311,83 @@ export class Store {
       .prepare(`UPDATE runs SET ${[...sets, 'updated_at = ?'].join(', ')} WHERE id = ?`)
       .bind(...values, this.now(), runId)
       .run();
+  }
+
+  /** Accounts of every source (or of one), in the order the engine tries them: position, then age. */
+  async listSourceAccounts(source?: string): Promise<SourceAccountRecord[]> {
+    const where = source === undefined ? '' : 'WHERE source = ?';
+    const { results } = await this.db
+      .prepare(`SELECT * FROM source_accounts ${where} ORDER BY source, position, created_at, id`)
+      .bind(...(source === undefined ? [] : [source]))
+      .all<SourceAccountRow>();
+    return results.map(toSourceAccount);
+  }
+
+  /** The enabled accounts, keys included, for the engine. */
+  async enabledSourceAccounts(): Promise<SourceAccountRecord[]> {
+    const { results } = await this.db
+      .prepare(`SELECT * FROM source_accounts WHERE enabled = 1 ORDER BY source, position, created_at, id`)
+      .all<SourceAccountRow>();
+    return results.map(toSourceAccount);
+  }
+
+  async getSourceAccount(id: string): Promise<SourceAccountRecord | null> {
+    const row = await this.db.prepare(`SELECT * FROM source_accounts WHERE id = ?`).bind(id).first<SourceAccountRow>();
+    return row ? toSourceAccount(row) : null;
+  }
+
+  async countSourceAccounts(source: string): Promise<number> {
+    const row = await this.db
+      .prepare(`SELECT COUNT(*) AS n FROM source_accounts WHERE source = ?`)
+      .bind(source)
+      .first<{ n: number }>();
+    return Number(row?.n ?? 0);
+  }
+
+  /** A new account goes after the source's others. */
+  async createSourceAccount(input: {
+    id: string;
+    source: string;
+    label: string;
+    email: string;
+    apiKey: string;
+    enabled: boolean;
+    createdBy: string;
+  }): Promise<SourceAccountRecord> {
+    const now = this.now();
+    const by = normalEmail(input.createdBy);
+    await this.db
+      .prepare(
+        `INSERT INTO source_accounts (id, source, label, email, api_key, enabled, position, created_by, updated_by,
+           created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position) + 1, 0) FROM source_accounts WHERE source = ?),
+           ?, ?, ?, ?)`,
+      )
+      .bind(input.id, input.source, input.label, input.email, input.apiKey, input.enabled ? 1 : 0, input.source, by, by, now, now)
+      .run();
+    return (await this.getSourceAccount(input.id)) as SourceAccountRecord;
+  }
+
+  /** Only the fields given change. */
+  async updateSourceAccount(
+    id: string,
+    fields: { label?: string; email?: string; apiKey?: string; enabled?: boolean; position?: number },
+    updatedBy: string,
+  ): Promise<void> {
+    const sets: string[] = [];
+    const values: unknown[] = [];
+    if (fields.label !== undefined) (sets.push('label = ?'), values.push(fields.label));
+    if (fields.email !== undefined) (sets.push('email = ?'), values.push(fields.email));
+    if (fields.apiKey !== undefined) (sets.push('api_key = ?'), values.push(fields.apiKey));
+    if (fields.enabled !== undefined) (sets.push('enabled = ?'), values.push(fields.enabled ? 1 : 0));
+    if (fields.position !== undefined) (sets.push('position = ?'), values.push(fields.position));
+    await this.db
+      .prepare(`UPDATE source_accounts SET ${[...sets, 'updated_by = ?', 'updated_at = ?'].join(', ')} WHERE id = ?`)
+      .bind(...values, normalEmail(updatedBy), this.now(), id)
+      .run();
+  }
+
+  async deleteSourceAccount(id: string): Promise<void> {
+    await this.db.prepare(`DELETE FROM source_accounts WHERE id = ?`).bind(id).run();
   }
 }
