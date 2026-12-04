@@ -56,10 +56,17 @@ experiment_code:
     Treatment arm: {{treatment}}
     Setting: {{setting}}
     Each call must finish within {{per_seed_budget_s}} seconds on half a CPU core.
+    Evidence card ids of the hypothesis (the only ids PARAMS may cite): {{sources}}
 
     Rules:
     - Define `run(arm: str, seed: int) -> float` at module level. `arm` is "baseline" or
       "treatment". Return the metric of one run as a float.
+    - Define a module-level PARAMS dictionary covering every numeric constant of the
+      data-generating mechanism. Map each parameter name to a dictionary with its value,
+      unit (None if unitless), provenance ("assumed", "calibrated" or "cited:<card_id or cite_key>")
+      and a one-line rationale. Cite only one of the evidence card ids above; otherwise use
+      "assumed" or "calibrated". Use Python literals for JSON values
+      throughout this declaration, without expressions, variables or function calls.
     - All randomness comes from `seed` (for example numpy.random.default_rng(seed) and
       random.Random(seed)); the same (arm, seed) must always return the same value. Seed i must
       generate the same task for both arms so the comparison is paired.
@@ -79,6 +86,8 @@ experiment_repair:
     metric measures. Keep `run(arm: str, seed: int) -> float`, the allowed imports (math, random,
     statistics, itertools, functools, collections, heapq, dataclasses, typing, numpy, scipy,
     pandas, sklearn), determinism per seed and the per-call budget of {{per_seed_budget_s}} s.
+    Keep the module-level PARAMS dictionary accurate for the repaired mechanism. Declare each
+    numeric parameter by name with literal value, unit, provenance and a one-line rationale.
 
     What went wrong:
     {{problem}}

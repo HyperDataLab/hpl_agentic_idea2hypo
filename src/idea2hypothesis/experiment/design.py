@@ -164,8 +164,14 @@ def _plan_values(plan: dict[str, Any], statement: str) -> dict[str, Any]:
     }
 
 
-async def write_code(llm: LLMPort, plan: dict[str, Any], statement: str) -> tuple[str, LLMResponse]:
-    response = await _ask(llm, "experiment_code", json_mode=False, **_plan_values(plan, statement))
+async def write_code(
+    llm: LLMPort, plan: dict[str, Any], statement: str, sources: list[str] | None = None
+) -> tuple[str, LLMResponse]:
+    # PARAMS may cite only these ids; the evidence pack rejects any other ``cited:`` id.
+    known = ", ".join(sources or []) or "none"
+    response = await _ask(
+        llm, "experiment_code", json_mode=False, sources=known, **_plan_values(plan, statement)
+    )
     return extract_code(response.text), response
 
 

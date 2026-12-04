@@ -43,13 +43,23 @@ def _finite(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
-def paired_differences(values: dict[str, list[Any]]) -> list[float]:
-    """``treatment - baseline`` for every seed where both arms gave a finite value."""
+def finite_arm_values(values: dict[str, list[Any]], arm: str) -> list[float]:
+    return [float(v) for v in values.get(arm) or [] if _finite(v)]
+
+
+def differences_by_seed(values: dict[str, list[Any]]) -> dict[int, float]:
+    """Keep the harness seed indices even when an intervening pair is incomplete."""
     base = values.get("baseline") or []
     treat = values.get("treatment") or []
-    return [
-        float(t) - float(b) for b, t in zip(base, treat, strict=False) if _finite(b) and _finite(t)
-    ]
+    return {
+        seed: float(t) - float(b)
+        for seed, (b, t) in enumerate(zip(base, treat, strict=False))
+        if _finite(b) and _finite(t)
+    }
+
+
+def paired_differences(values: dict[str, list[Any]]) -> list[float]:
+    return list(differences_by_seed(values).values())
 
 
 def bootstrap_ci(diffs: list[float], *, seed: int = 0) -> tuple[float, float]:
@@ -85,7 +95,7 @@ def verdict(low: float, high: float, zone: list[float | None]) -> tuple[str, str
     return INCONCLUSIVE, "CI overlaps the edge of the falsification zone"
 
 
-def _mean(xs: list[float]) -> float | None:
+def mean(xs: list[float]) -> float | None:
     return sum(xs) / len(xs) if xs else None
 
 
@@ -95,8 +105,8 @@ def analyse(
     """``stage-12/result.json`` from the locked plan and the harness output of the kept attempt."""
     values = output.get("values") or {}
     diffs = paired_differences(values)
-    base = [float(v) for v in values.get("baseline") or [] if _finite(v)]
-    treat = [float(v) for v in values.get("treatment") or [] if _finite(v)]
+    base = finite_arm_values(values, "baseline")
+    treat = finite_arm_values(values, "treatment")
     repeat = output.get("repeat") or {}
     deterministic = all(
         _finite(repeat.get(arm)) and _finite((values.get(arm) or [None])[0])
@@ -113,8 +123,8 @@ def analyse(
         "unit": plan["unit"],
         "n_seeds": int(plan["seeds"]),
         "n_paired": len(diffs),
-        "baseline_mean": _mean(base),
-        "treatment_mean": _mean(treat),
+        "baseline_mean": mean(base),
+        "treatment_mean": mean(treat),
         "estimate": None,
         "ci_low": None,
         "ci_high": None,
