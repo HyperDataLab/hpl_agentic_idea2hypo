@@ -706,8 +706,9 @@ async function testLlm(deps: Deps, settings: { base_url: string; api_key: string
       body: JSON.stringify({
         model: settings.model,
         messages: [{ role: 'user', content: 'Reply with OK.' }],
-        max_tokens: 16,
-        stream: false,
+        // Streamed and without max_tokens, as the engine and narration ask 9router: reasoning models refuse
+        // max_tokens, and some routes answer only streamed.
+        stream: true,
       }),
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -723,7 +724,7 @@ async function testLlm(deps: Deps, settings: { base_url: string; api_key: string
     await response.body?.cancel().catch(() => undefined);
     return { ok: false, model: settings.model, error: `the endpoint answered ${response.status}` };
   }
-  // A chat answer has `choices` (as one JSON body, or streamed as `data:` lines by an endpoint that streams anyway).
+  // A chat answer has `choices`: streamed as `data:` lines, or as one JSON body by an endpoint that does not stream.
   const raw = await response.text().catch(() => '');
   let answered = /^data:\s*\{/m.test(raw);
   try {

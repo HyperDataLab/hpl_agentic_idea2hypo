@@ -175,7 +175,10 @@ describe('shared model test', () => {
     expect(text).not.toContain(SECRET);
     expect(upstream).toHaveLength(1);
     expect(upstream[0]).toMatchObject({ url: 'https://9router.lab/v1/chat/completions', auth: `Bearer ${SECRET}` });
-    expect(upstream[0]?.body).toMatchObject({ model: 'cx/gpt-5', max_tokens: 16, stream: false });
+    expect(upstream[0]?.body).toMatchObject({ model: 'cx/gpt-5', stream: true });
+    expect(upstream[0]?.body).not.toHaveProperty('max_tokens');
+    answer = async () => new Response('data: {"choices":[{"delta":{"content":"OK"}}]}\n\ndata: [DONE]\n\n');
+    expect(await read(await call('/v1/settings/llm/test', 'bob', 'POST'))).toEqual({ ok: true, model: 'cx/gpt-5' });
   });
 
   it('tests given settings over the stored ones, and needs a key for a new endpoint', async () => {
