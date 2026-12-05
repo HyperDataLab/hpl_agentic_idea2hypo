@@ -294,3 +294,20 @@ async def test_worker_sandbox_retries_a_cold_or_busy_sandbox() -> None:
     result = await sandbox.run({"harness.py": "x"}, entry="harness.py", timeout_s=10)
     assert result.output == {"values": {"baseline": [1.0], "treatment": [2.0]}}
     assert seen == ["k", "k", "k"]
+
+
+@pytest.mark.parametrize(
+    ("base", "treat", "phrase"),
+    [
+        ([0.0] * 8, [0.0] * 8, "same constant value"),
+        ([3.0] * 8, [1.0] * 8, "one constant value"),
+        ([10.0 + i for i in range(8)], [10.0 + i for i in range(8)], "changed nothing"),
+    ],
+)
+def test_analyse_labels_a_degenerate_experiment_inconclusive(base, treat, phrase) -> None:
+    output = {"values": {"baseline": base, "treatment": treat},
+              "repeat": {"baseline": base[0], "treatment": treat[0]}}  # fmt: skip
+    result = analysis.analyse(_plan(), output, code_sha256="x", attempts=1)
+    assert result["verdict"] == analysis.INCONCLUSIVE
+    assert result["verdict_rule"].startswith("degenerate experiment")
+    assert phrase in result["verdict_rule"]

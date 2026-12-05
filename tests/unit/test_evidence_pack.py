@@ -269,3 +269,10 @@ async def test_runner_writes_the_pack_into_the_stage_manifest(tmp_path: Path) ->
         f["path"] for f in manifest["files"]
     }
     assert art.verify_manifest(12, run_id="exp9")
+
+
+def test_degenerate_run_is_inconclusive_with_a_limitation() -> None:
+    _, result, pack = _pack(_output([0.0] * 8, [0.0] * 8))
+    assert result["verdict"] == "inconclusive" and pack["results"]["verdict"] == "inconclusive"
+    assert pack["results"]["verdict_rule"].startswith("degenerate experiment")
+    assert "L7.degenerate" in [x["id"] for x in pack["limitations_seed"]]
