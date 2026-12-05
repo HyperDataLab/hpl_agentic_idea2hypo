@@ -3,7 +3,8 @@
 Stage 1 (this engine's stages 1 to 9) ends at falsifiable hypotheses. Stage 2 takes **one** hypothesis
 of a completed stage-1 run, plans a computational test, has the model write the experiment, runs it in
 an isolated sandbox, and computes the estimate, its confidence interval and the verdict in trusted
-code. Stage 3 (hpl_agentic_writer) writes the Results from what stage 2 recorded.
+code. Stage 3 (hpl_agentic_writer) writes the Results from what stage 2 recorded. See
+[external results](external-results.md) to upload results from an experiment run elsewhere.
 
 Design decided on 2026-12-01 after a debate (infrastructure, methodology, product, critic). Inspired by
 AutoResearchClaw stages 9 to 15 (see [INSPIRE.md](../INSPIRE.md)), without its simulated mode, stdout
@@ -19,7 +20,7 @@ parsing or forced PROCEED.
 3. **No result without values.** Zero finite values for an arm means `failed`, never a default.
 4. **Honest vocabulary.** A simulation written by the same model that wrote the method cannot
    "support" a hypothesis. Verdicts are `consistent_in_simulation`, `contradicted_in_simulation`,
-   `inconclusive`, `failed`. Plain "supported" is reserved for real data (not in this version).
+   `inconclusive`, `failed`. Uploads from real or public datasets use the external-results verdicts.
 5. **The falsification zone comes from the hypothesis's `prediction` by code**, never from the
    model: `> 0` → zone `(-inf, 0]`, `< 0` → `[0, +inf)`, `≠ 0` → `[0, 0]`. The original
    `falsification_criteria` text is shown beside it at the plan gate.
@@ -145,7 +146,8 @@ Non-finite values are recorded as `null`. The engine trusts nothing else in the 
 Verdict rule (code, `experiment/analysis.py`): CI entirely inside the zone → `contradicted_in_simulation`;
 CI entirely outside the zone → `consistent_in_simulation`; otherwise `inconclusive`. Fewer than 5
 paired seeds, a planned seed that gave no value (dropping seeds could bias the result; an attempt
-with a missing seed is repaired first) or a failed determinism check → `inconclusive` with the reason. For `≠ 0` the zone is a
+with a missing seed is repaired first), a failed determinism check or a degenerate experiment (each arm constant
+across seeds, or the treatment equal to the baseline on every seed) → `inconclusive` with the reason. For `≠ 0` the zone is a
 point, so `contradicted_in_simulation` cannot be reached.
 
 ### `stage-12/evidence_pack.json`
@@ -200,6 +202,7 @@ Sentences are written by code, numbers with 4 significant digits. Stable ids:
 | `L4.forking_paths` | more than one code attempt (repairs to disclose) | |
 | `L5.not_deterministic` | the seed-0 repeat differed, or gave no finite value | |
 | `L6.params_unknown` | `params_status` is not `declared` | |
+| `L7.degenerate` | the verdict rule starts with `degenerate experiment` | the metric carried no variation, so the run was uninformative |
 
 `R1.verdict` reads "The simulation result is consistent with H1 in simulation (rule)." so it stands alone;
 `R1.estimate` names the number of paired seeds. If the pack cannot be built (for example a run folder restored
@@ -213,6 +216,9 @@ A reader must check `schema_version == 1` and `kind == "evidence_pack"` and othe
 * `POST /experiments` `{platform_run_id, callback_url, parent_run_id, parent_engine_run_id, hypothesis, topic, llm}`
   → `201 {popper_run_id, status}` (`200` when the platform id already exists). `hypothesis` is the stage-8 hypothesis object (the Worker reads it from
   R2 `i2h/runs/<parent engine run>/stage-08/hypotheses.json`).
+* `POST /external-results` records ERP v1 uploads and converts simple uploads into ERP. It returns
+  `erp_id` and `runs`, with platform and engine IDs, analysis ID, hypothesis ID, verdict and events
+  for each completed run. A retry returns HTTP 200 with the existing runs.
 * State, events, pause, resume, cancel and gate answers use the existing `/runs/{id}…` routes.
 * Plan gate: `gate.opened` with `kind: "plan"` (the gate carries `plan`, the whole plan.json), options
   `approve` / `reject`. `approve` locks the plan (`plan.locked`, then `run.status` running). `reject`
@@ -225,6 +231,12 @@ A reader must check `schema_version == 1` and `kind == "evidence_pack"` and othe
   `:r` must be a completed stage-1 run of the project. D1 `runs` gains `kind` (`research` |
   `experiment`), `parent_run_id`, `hypothesis_id` (migration `0002_experiment_runs.sql`).
 * `GET /v1/projects/:p/runs?kind=experiment&parent=<run>`.
+* `POST /v1/projects/:p/runs/:r/external-results` accepts ERP v1 as JSON or as a multipart `erp`
+  part, and accepts the simple upload format through a converter. It returns HTTP 201 with
+  `{erp_id, runs: [{run_id, analysis_id, hypothesis_id, verdict}]}`. Each confirmatory analysis
+  with a primary comparison creates one completed D1 run of kind `external`. Repeated uploads
+  return HTTP 200. See [external results](external-results.md) for validation and idempotency.
+* `GET /v1/projects/:p/runs/:r/external-results` lists the parent's external runs.
 * Everything else (`/runs/:x`, `/events`, `/gates/:g`, `/artifacts/stage-1N/...`) is unchanged; the
   artifact pattern accepts stages 01 to 12.
 
@@ -245,5 +257,5 @@ consistent_in_simulation|contradicted_in_simulation|inconclusive|failed, scope: 
 
 ## Not in this version
 
-Real or public datasets, user CSV, refine (more seeds) and pivot loops, the PI service, tree search,
+Real or public datasets in the sandbox, refine (more seeds) and pivot loops, the PI service, tree search,
 several hypotheses in one run, GPU.

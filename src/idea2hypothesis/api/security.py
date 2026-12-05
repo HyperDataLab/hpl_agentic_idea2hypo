@@ -14,7 +14,7 @@ from idea2hypothesis.config import ApiConfig
 
 HEADER = "x-service-key"
 _PROTECTED = re.compile(
-    r"^/(runs(/.*)?|api/phase1(/.*)?|api/stage[1-8](/.*)?|api/health/bedrock(/.*)?)$"
+    r"^/(runs(/.*)?|external-results|api/phase1(/.*)?|api/stage[1-8](/.*)?|api/health/bedrock(/.*)?)$"
 )
 
 

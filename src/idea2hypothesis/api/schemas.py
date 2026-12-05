@@ -5,7 +5,7 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, SecretStr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
 ApiStatus = Literal["running", "paused", "awaiting_review", "completed", "failed"]
 
@@ -165,6 +165,35 @@ class ExperimentCreateRequest(BaseModel):
         if value["prediction"].strip().replace("!=", "≠") not in ("> 0", "< 0", "≠ 0"):
             raise ValueError("hypothesis.prediction must be > 0, < 0 or ≠ 0")
         return value
+
+
+class ExternalResultsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    platform_run_id: str = Field(min_length=1, max_length=128)
+    callback_url: str
+    parent_run_id: str = Field(min_length=1, max_length=128)
+    parent_engine_run_id: str = Field(min_length=1, max_length=128)
+    hypothesis: Any = None
+    upload: Any = None
+    erp_json: str | None = None
+    files: Any = Field(default_factory=dict)
+    inline_events: bool = False
+
+
+class ExternalResultRun(BaseModel):
+    run_id: str
+    popper_run_id: str
+    analysis_id: str
+    hypothesis_id: str
+    verdict: str
+    topic: str
+    events: list[dict[str, Any]]
+
+
+class ExternalResultsResponse(BaseModel):
+    erp_id: str
+    runs: list[ExternalResultRun]
 
 
 class RunCreateResponse(BaseModel):

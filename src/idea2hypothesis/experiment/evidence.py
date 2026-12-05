@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from idea2hypothesis.experiment import analysis
+from idea2hypothesis.experiment.external import Outcomes, Upload, digest
 from idea2hypothesis.experiment.harness import ARMS, sha256
 
 _PROVENANCE = re.compile(r"assumed|calibrated|cited:\S+")
@@ -256,8 +257,13 @@ def _claims(plan: dict[str, Any], result: dict[str, Any]) -> list[dict[str, str]
 
 def _limitations(result: dict[str, Any], params_status: str) -> list[dict[str, str]]:
     facts = [("L1.synthetic", "The experiment used synthetic data in a simulation.")]
-    if result["n_paired"] < 20:
-        facts.append(("L2.few_seeds", f"Only {result['n_paired']} seeds yielded paired values."))
+    paired, planned = result["n_paired"], result.get("n_seeds")
+    if isinstance(planned, int) and paired < planned:
+        facts.append(
+            ("L2.few_seeds", f"Only {paired} of the {planned} planned seeds yielded paired values.")
+        )
+    elif paired < 20:
+        facts.append(("L2.few_seeds", f"The experiment used {paired} paired seeds."))
     estimate = result["estimate"]
     if estimate is not None and (
         estimate == 0 or result["ci_high"] - result["ci_low"] > 2 * abs(estimate)
@@ -281,6 +287,14 @@ def _limitations(result: dict[str, Any], params_status: str) -> list[dict[str, s
             (
                 "L5.not_deterministic",
                 "The seed 0 repeat did not confirm reproducibility for both arms.",
+            )
+        )
+    if str(result.get("verdict_rule") or "").startswith("degenerate experiment"):
+        facts.append(
+            (
+                "L7.degenerate",
+                "The metric carried no variation across seeds, so the experiment was "
+                "uninformative about the hypothesis.",
             )
         )
     if params_status != "declared":
@@ -416,3 +430,274 @@ def build_evidence_pack(
         "data_origin": result["data_origin"],
         "claim_scope": result["claim_scope"],
     }
+
+
+def _external_units(plan: dict[str, Any], outcome: Outcomes) -> str:
+    if plan["design"] == "paired":
+        return f"{outcome.n_total} paired units" if outcome.n_total is not None else "paired units"
+    if outcome.arms:
+        n, m = (outcome.arms[a]["n"] for a in ARMS)
+        return f"{n} and {m} observations"
+    if outcome.n_total is not None:
+        return f"{outcome.n_total} observations total"
+    return "independent observations"
+
+
+def _external_claims(plan: dict[str, Any], outcome: Outcomes) -> list[dict[str, str]]:
+    synthetic = plan["data_origin"] == "synthetic"
+    units = _external_units(plan, outcome)
+    if plan["design"] == "paired":
+        comparison = "mean paired difference"
+        if outcome.n_total is not None:
+            comparison += f" over {outcome.n_total} units"
+    else:
+        comparison = f"difference in means ({units})"
+    if plan.get("comparison_label"):
+        comparison = f"contrast ‘{plan['comparison_label']}’"
+    else:
+        comparison += ", treatment minus baseline,"
+    attribution = ", as reported by the authors" if outcome.source == "author_reported" else ""
+    unit = plan["unit"]
+    label = {
+        analysis.CONSISTENT: "is consistent with",
+        analysis.CONTRADICTED: "contradicts",
+        analysis.INCONCLUSIVE: "is inconclusive for",
+        "supported": "supports",
+        "not_supported": "does not support",
+    }[outcome.verdict]
+    scope = "in simulation" if synthetic else "on the described data"
+    facts = [
+        (
+            "R1.estimate",
+            f"The {comparison} was {fmt(outcome.estimate)} {unit}{attribution}.",
+        ),
+        (
+            "R1.ci",
+            f"The {fmt(outcome.ci_level * 100)}% confidence interval was "
+            f"{fmt(outcome.ci_low)} to {fmt(outcome.ci_high)} {unit}."
+            if outcome.ci_level is not None
+            else "No confidence interval is available.",
+        ),
+        (
+            "R1.verdict",
+            f"The uploaded result {label} {plan['hypothesis_id']} {scope} "
+            f"({outcome.verdict_rule}).",
+        ),
+        ("D1.units", f"The {plan['design']} design used {units}."),
+        (
+            "D1.arms",
+            f"The experiment compared the baseline ({plan['arms']['baseline']}) "
+            f"with the treatment ({plan['arms']['treatment']}).",
+        ),
+        ("D1.metric", f"The metric was {plan['metric']} ({unit})."),
+    ]
+    return [{"id": key, "text": text} for key, text in facts]
+
+
+def _external_limitations(plan: dict[str, Any], outcome: Outcomes) -> list[dict[str, str]]:
+    facts = []
+    if plan["data_origin"] == "synthetic":
+        facts.append(("L1.synthetic", "The experiment used synthetic data in a simulation."))
+    if (outcome.n_min is not None and outcome.n_min < 20) or (
+        plan["design"] == "independent"
+        and outcome.n_min is None
+        and outcome.n_total is not None
+        and outcome.n_total < 40
+    ):
+        facts.append(("L2.few_seeds", f"The experiment used {_external_units(plan, outcome)}."))
+    wide = (
+        outcome.ci_high is not None
+        and outcome.ci_low is not None
+        and outcome.ci_high - outcome.ci_low > 2 * abs(outcome.estimate)
+    )
+    if outcome.estimate == 0 or wide:
+        facts.append(
+            (
+                "L3.wide_ci",
+                "The estimate was zero or the confidence interval was wider "
+                "than twice the magnitude of the estimate.",
+            )
+        )
+    if outcome.verdict_rule.startswith(analysis.DEGENERATE):
+        explanation = outcome.verdict_rule.removeprefix("degenerate experiment: ").capitalize()
+        facts.append(("L7.degenerate", f"{explanation}."))
+    if outcome.source == "author_reported":
+        facts.append(
+            (
+                "L8.author_reported",
+                "The platform did not recompute these statistics from raw values.",
+            )
+        )
+    facts.append(
+        (
+            "L9.external_run",
+            "The experiment ran outside the platform. "
+            "The platform did not check the code, the data or the analysis pipeline beyond "
+            "the uploaded values.",
+        )
+    )
+    return [{"id": key, "text": text} for key, text in facts]
+
+
+def build_external_evidence_pack(
+    *,
+    run_id: str,
+    plan: dict[str, Any],
+    upload: Upload | None = None,
+    hypothesis: dict[str, Any] | None = None,
+    outcome: Outcomes,
+    result: dict[str, Any],
+    uploaded_figures: list[dict[str, str]],
+    cards: Sequence[dict[str, Any]] = (),
+) -> dict[str, Any]:
+    """Build evidence from the uploaded observations or the authors' statistics."""
+    if hypothesis is None:
+        if upload is None:
+            raise ValueError("the evidence pack needs a hypothesis")
+        hypothesis = upload.hypothesis
+    claims = _external_claims(plan, outcome)
+    tables = []
+    if outcome.arms:
+        columns = ["arm", "n", "mean", "sd", "min", "max"]
+        tables.append(
+            {
+                "id": "T1",
+                "kind": "descriptives",
+                "title": "External outcomes by arm",
+                "columns": columns,
+                "rows": [[a, *(outcome.arms[a][k] for k in columns[1:])] for a in ARMS],
+                "caption_facts": [f"The arm outcomes are measured in {plan['unit']}."],
+            }
+        )
+    figures = []
+    paired = None
+    if outcome.differences is not None:
+        paired = {
+            "n": len(outcome.differences),
+            "mean": outcome.estimate,
+            "sd": statistics.stdev(outcome.differences) if len(outcome.differences) > 1 else None,
+        }
+        figures.append(
+            {
+                "id": "F1",
+                "kind": "paired_differences",
+                "data": {"seeds": outcome.units, "differences": outcome.differences},
+                "caption_facts": ["Each difference is treatment minus baseline for the same unit."],
+            }
+        )
+    if outcome.ci_level is not None:
+        figures.append(
+            {
+                "id": "F2",
+                "kind": "estimate_ci",
+                "data": {
+                    k: result[k] for k in ("estimate", "ci_low", "ci_high", "ci_level", "zone")
+                },
+                "caption_facts": [c["text"] for c in claims[:2]],
+            }
+        )
+    forbidden = (
+        _FORBIDDEN
+        if plan["data_origin"] == "synthetic"
+        else (
+            ("X1.real_systems", "Do not generalise beyond the described data and population."),
+            (
+                "X2.causal_real_world",
+                "Do not make causal real-world claims beyond what the design supports.",
+            ),
+            ("X3.strong_verbs", 'Do not use "proves", "demonstrates" or "confirms".'),
+        )
+    )
+    return {
+        "schema_version": 1,
+        "kind": "evidence_pack",
+        "identity": {
+            "run_id": run_id,
+            **{k: plan[k] for k in ("parent_run_id", "hypothesis_id", "report_key", "plan_hash")},
+            "plan_approved_at": None,
+            "deviations": [],
+        },
+        "hypothesis": {
+            "statement": hypothesis["statement"],
+            **{k: plan[k] for k in ("estimand", "prediction", "falsification_text", "zone")},
+        },
+        "design": {
+            **{k: plan[k] for k in ("arms", "setting", "metric", "unit", "per_seed_budget_s")},
+            "seeds": outcome.units,
+            "design": plan["design"],
+        },
+        "params": [],
+        "params_status": "not_applicable",
+        "params_issues": [],
+        "code": {"url": plan["code_url"], "tool": plan["tool"]}
+        if plan["code_url"] or plan["tool"]
+        else None,
+        "results": {
+            "arms": outcome.arms,
+            "paired": paired,
+            **{
+                k: result[k]
+                for k in (
+                    "estimate",
+                    "ci_low",
+                    "ci_high",
+                    "ci_level",
+                    "ci_method",
+                    "verdict",
+                    "verdict_rule",
+                    "deterministic",
+                )
+            },
+            "values_sha256": digest(upload.data["values"])
+            if upload and "values" in upload.data
+            else None,
+        },
+        "tables": tables,
+        "figures": figures,
+        "uploaded_figures": uploaded_figures,
+        "claims_allowed": claims,
+        "claims_forbidden": [{"id": key, "text": text} for key, text in forbidden],
+        "limitations_seed": _external_limitations(plan, outcome),
+        "evidence_refs": _references(hypothesis, cards),
+        **{
+            k: plan[k]
+            for k in (
+                "data_origin",
+                "claim_scope",
+                "dataset_description",
+                "method_description",
+                "code_url",
+                "tool",
+            )
+        },
+        "source": result["source"],
+    }
+
+
+def render_external_markdown(plan: dict[str, Any], pack: dict[str, Any]) -> str:
+    claims = [claim["text"] for claim in pack["claims_allowed"]]
+    limitations = [f"- {item['text']}" for item in pack["limitations_seed"]]
+    return "\n".join(
+        [
+            f"# Uploaded experiment result · {plan['hypothesis_id']}",
+            "",
+            "The authors uploaded these results from an experiment run outside the platform.",
+            "",
+            *claims[:3],
+            "",
+            *[f"- {claim}" for claim in claims[3:]],
+            "",
+            f"**Dataset** · {plan['dataset_description']}",
+            "",
+            f"**Method** · {plan['method_description']}",
+            "",
+            f"**Interval method** · {pack['results']['ci_method']}",
+            "",
+            f"**Plan hash** · `{plan['plan_hash']}`",
+            "",
+            "## Limitations",
+            "",
+            *limitations,
+            "",
+        ]
+    )

@@ -11,8 +11,15 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
-from idea2hypothesis.experiment import analysis, design
-from idea2hypothesis.experiment.evidence import build_evidence_pack, fmt, verdict_statement
+from idea2hypothesis.experiment import analysis, design, external, external_erp
+from idea2hypothesis.experiment.erp_evidence import add_erp_evidence
+from idea2hypothesis.experiment.evidence import (
+    build_evidence_pack,
+    build_external_evidence_pack,
+    fmt,
+    render_external_markdown,
+    verdict_statement,
+)
 from idea2hypothesis.experiment.harness import (
     HARNESS_SOURCE,
     CodeRejected,
@@ -26,6 +33,8 @@ from idea2hypothesis.pipeline import events as ev
 from idea2hypothesis.pipeline.control import CANCEL, RunBusyError, RunInterrupted
 from idea2hypothesis.pipeline.models import RunStatus, Services, Stage
 from idea2hypothesis.pipeline.usage import UsageMeter
+from idea2hypothesis.storage.artifacts import write_bytes_atomic
+from idea2hypothesis.storage.runs import RunStore
 
 logger = logging.getLogger(__name__)
 
@@ -208,6 +217,165 @@ def create_record(
     return services.store.create(
         run_id, record, config_snapshot=snapshot, prompts_snapshot={"experiment": "experiment.yaml"}
     )
+
+
+def parent_cards(store: RunStore, record: dict[str, Any]) -> list[dict[str, Any]]:
+    """Read the parent's evidence cards when available, keeping bare ids otherwise."""
+    stage = Stage.KNOWLEDGE_EXTRACT
+    try:
+        parent_id = record.get("parent_engine_run_id") or store.find_by_platform(
+            record["parent_run_id"]
+        )
+        if not parent_id:
+            return []
+        parent = store.artifacts(parent_id)
+        names = parent.list_files(stage)
+    except Exception:
+        logger.warning("evidence pack: parent cards of %s unreachable", record.get("run_id"))
+        return []
+    cards = []
+    for name in names:
+        if name.startswith("cards/") and name.endswith(".json"):
+            try:
+                card = parent.read_json(stage, name)
+            except (OSError, ValueError):
+                continue
+            if isinstance(card, dict) and isinstance(card.get("card_id"), str):
+                cards.append(card)
+    return cards
+
+
+def result_payload(
+    result: dict[str, Any], node_id: str | None, n_seeds: int | None
+) -> dict[str, Any]:
+    return {
+        "key": result["report_key"],
+        "round": 1,
+        "node_id": node_id,
+        "n_seeds": n_seeds,
+        **{
+            k: result[k]
+            for k in (
+                "hypothesis_id",
+                "estimate",
+                "ci_low",
+                "ci_high",
+                "ci_level",
+                "data_origin",
+                "claim_scope",
+                "baseline_mean",
+                "treatment_mean",
+                "n_paired",
+            )
+        },
+    }
+
+
+def write_external_artifacts(
+    store: RunStore,
+    run_id: str,
+    record: dict[str, Any],
+    erp: dict,
+    erp_bytes: bytes,
+    mapped: external_erp.ComparisonResult,
+    simple: external.Upload | None,
+    *,
+    first: bool,
+    tested: set[str],
+) -> None:
+    art = store.artifacts(run_id)
+    plan = external_erp.build_plan(
+        erp, record["erp_sha256"], mapped, record["hypothesis"], record["parent_run_id"], simple
+    )
+    result = {
+        **external.build_result(plan, mapped.outcome),
+        **{k: plan[k] for k in ("erp_id", "analysis_id", "comparison_id", "erp_hypothesis_id")},
+    }
+    figures = []
+    for i, figure in enumerate(simple.figures if simple else (), 1):
+        identifier = f"U{i}"
+        name = f"figures/{identifier}.{figure.extension}"
+        write_bytes_atomic(art.path(ANALYSIS_STAGE, name), figure.data)
+        figures.append(
+            {
+                "id": identifier,
+                "file": f"stage-12/{name}",
+                "caption": figure.caption,
+                "sha256": figure.sha256,
+            }
+        )
+    pack = build_external_evidence_pack(
+        run_id=run_id,
+        plan=plan,
+        upload=simple,
+        hypothesis=record["hypothesis"],
+        outcome=mapped.outcome,
+        result=result,
+        uploaded_figures=figures,
+        cards=parent_cards(store, record),
+    )
+    add_erp_evidence(
+        pack, erp, mapped, first=first, hypothesis_ids=record["erp_hypothesis_ids"], tested=tested
+    )
+    write_bytes_atomic(art.path(PLAN_STAGE, "erp.json"), erp_bytes)
+    if simple:
+        art.write_json(PLAN_STAGE, "upload.json", simple.record())
+    art.write_json(PLAN_STAGE, "hypothesis.json", record["hypothesis"])
+    art.write_json(PLAN_STAGE, "plan.json", plan)
+    art.write_json(ANALYSIS_STAGE, "result.json", result)
+    art.write_text(ANALYSIS_STAGE, "result.md", render_external_markdown(plan, pack))
+    art.write_json(ANALYSIS_STAGE, "evidence_pack.json", pack)
+    art.write_manifest(ANALYSIS_STAGE, run_id=run_id, attempt=record["attempt"])
+
+
+def record_external_events(store: RunStore, run_id: str, record: dict[str, Any]) -> None:
+    """Append the lifecycle events, including on retry after an interrupted local write."""
+    existing = {event.type for event in store.read_events(run_id)}
+    if EMIT not in existing:
+        art = store.artifacts(run_id)
+        result = art.read_json(ANALYSIS_STAGE, "result.json")
+        pack = art.read_json(ANALYSIS_STAGE, "evidence_pack.json")
+        reason = next(c["text"] for c in pack["claims_allowed"] if c["id"] == "R1.verdict")
+        store.append_event(
+            run_id,
+            EMIT,
+            stage=ANALYSIS_STAGE,
+            data={
+                "envelopes": [
+                    _env(
+                        "run.started",
+                        {"mode": "light", "topic": record["topic"], "domains": []},
+                        None,
+                    ),
+                    _env(
+                        "result.recorded",
+                        {
+                            "result": result_payload(result, None, result["n_seeds"]),
+                            "best_node_id": None,
+                        },
+                        EXP,
+                        "code",
+                    ),
+                    _env(
+                        "verdict.written",
+                        {
+                            "hypothesis_id": record["hypothesis_id"],
+                            "verdict": external.FE_VERDICT[result["verdict"]],
+                            "label": result["verdict"],
+                            "scope": "simulation"
+                            if result["data_origin"] == "synthetic"
+                            else "external_data",
+                            "reason": reason,
+                        },
+                        INTERPRET,
+                        "interpreter",
+                    ),
+                    _env("run.status", {"status": "completed"}, None),
+                ]
+            },
+        )
+    if ev.RUN_COMPLETED not in existing:
+        store.append_event(run_id, ev.RUN_COMPLETED, data={"usage": record["usage"]})
 
 
 class ExperimentRunner:
@@ -571,31 +739,6 @@ class ExperimentRunner:
 
     # -- stage 12: analyse ---------------------------------------------
 
-    def _parent_cards(self, record: dict[str, Any]) -> list[dict[str, Any]]:
-        """The parent run's evidence cards, or none: the pack keeps bare card ids then."""
-        stage = Stage.KNOWLEDGE_EXTRACT
-        try:
-            parent_id = record.get("parent_engine_run_id") or self.store.find_by_platform(
-                record["parent_run_id"]
-            )
-            if not parent_id:
-                return []
-            parent = self.store.artifacts(parent_id)
-            names = parent.list_files(stage)
-        except Exception:  # an unreachable parent must never fail the experiment run
-            logger.warning("evidence pack: parent cards of %s unreachable", record.get("run_id"))
-            return []
-        cards = []
-        for name in names:
-            if name.startswith("cards/") and name.endswith(".json"):
-                try:
-                    card = parent.read_json(stage, name)
-                except (OSError, ValueError):
-                    continue
-                if isinstance(card, dict) and isinstance(card.get("card_id"), str):
-                    cards.append(card)
-        return cards
-
     def _write_evidence_pack(
         self,
         run_id: str,
@@ -620,7 +763,7 @@ class ExperimentRunner:
                     art.read_json(RUN_STAGE, f"attempt-{i}/outcome.json")
                     for i in range(1, int(kept["attempts"]) + 1)
                 ],
-                cards=self._parent_cards(record),
+                cards=parent_cards(self.store, record),
                 plan_approved_at=record.get("plan_approved_at"),
             )
         except Exception:
@@ -649,15 +792,7 @@ class ExperimentRunner:
         h = record["hypothesis"]
         art.write_text(ANALYSIS_STAGE, "result.md", render_markdown(plan, result))
         art.write_manifest(ANALYSIS_STAGE, run_id=run_id, attempt=record["attempt"])
-        recorded = {
-            "key": plan["report_key"], "hypothesis_id": plan["hypothesis_id"], "round": 1,
-            "node_id": record.get("best_node"), "estimate": result["estimate"],
-            "ci_low": result["ci_low"], "ci_high": result["ci_high"],
-            "n_seeds": result["n_paired"], "data_origin": result["data_origin"],
-            "claim_scope": result["claim_scope"], "ci_level": result["ci_level"],
-            "baseline_mean": result["baseline_mean"], "treatment_mean": result["treatment_mean"],
-            "n_paired": result["n_paired"],
-        }  # fmt: skip
+        recorded = result_payload(result, record.get("best_node"), result["n_paired"])
         label = result["verdict"]
         await self.emit(
             run_id,

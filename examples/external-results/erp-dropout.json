@@ -1,0 +1,3223 @@
+{
+  "schema": "platform.experiment_result/v1",
+  "erp_id": "ERP-25CD",
+  "version": 1,
+  "supersedes_version": null,
+  "status": "complete",
+  "generated_at": "2026-10-27T10:55:00Z",
+  "generated_by": "RUN-25CD",
+  "conventions": {
+    "timezone": "UTC",
+    "notes": [
+      "Run metrics have four decimals, as the traces record them; estimates and intervals have six",
+      "Gains are target minus control, in recall at 20% flagged"
+    ]
+  },
+  "protocol": {
+    "specification": {
+      "ees_id": "EES-25CD",
+      "version": 1,
+      "sha256": "b17aab7151c0cf8621146aad8aab7bbbce37ff499232722b0acab370b2c94620",
+      "document_artifact_id": "plan",
+      "title": "Early warning of student dropout",
+      "question": "At the end of a student's first semester, how well can dropout be predicted, and does the first semester's record add to what is known at enrolment?",
+      "objective": "Give the tutoring team a ranked list each January of the students most at risk",
+      "population": "Students who entered one of 17 undergraduate degrees at one Portuguese polytechnic, 2008/09–2018/19",
+      "claim_kind": "predictive",
+      "classification": {
+        "objectives": [
+          "prediction",
+          "comparison"
+        ],
+        "methods": [
+          "offline_evaluation"
+        ],
+        "strategy": "confirmatory",
+        "result_kinds": [
+          "model",
+          "empirical_finding"
+        ],
+        "templates": [
+          "EX01",
+          "EX02"
+        ]
+      },
+      "assurance_target": "E3",
+      "units": [
+        {
+          "unit_id": "student",
+          "name": "Student",
+          "definition": "One entrant whose final outcome is known",
+          "nested_in": "course"
+        },
+        {
+          "unit_id": "course",
+          "name": "Course",
+          "definition": "One of the 17 degrees",
+          "nested_in": null
+        }
+      ],
+      "factors": [
+        {
+          "factor_id": "model",
+          "name": "Model and inputs",
+          "role": "treatment",
+          "levels": [
+            "LR-E",
+            "GB-E",
+            "GB-ES1",
+            "GB-ES1U"
+          ]
+        },
+        {
+          "factor_id": "seed",
+          "name": "Split seed",
+          "role": "block",
+          "levels": [
+            "1",
+            "2",
+            "3",
+            "4",
+            "5"
+          ]
+        }
+      ],
+      "inputs": [
+        {
+          "group_id": "E",
+          "name": "Known at enrolment",
+          "columns": 21,
+          "known_at": "enrolment",
+          "used": true,
+          "note": null
+        },
+        {
+          "group_id": "S1",
+          "name": "End of the first semester",
+          "columns": 6,
+          "known_at": "end of semester 1",
+          "used": true,
+          "note": null
+        },
+        {
+          "group_id": "S2",
+          "name": "End of the second semester",
+          "columns": 6,
+          "known_at": "end of semester 2",
+          "used": false,
+          "note": "Known only after the decision point"
+        },
+        {
+          "group_id": "U",
+          "name": "Date not documented",
+          "columns": 3,
+          "known_at": null,
+          "used": false,
+          "note": "Debtor, tuition fees up to date and scholarship holder; only in the sensitivity check"
+        }
+      ],
+      "treatments": [
+        {
+          "treatment_id": "LR-E",
+          "name": "Logistic regression on enrolment data",
+          "role": "baseline",
+          "model": "LogisticRegression (L2)",
+          "inputs": [
+            "E"
+          ],
+          "grid": {
+            "C": [
+              0.1,
+              1,
+              10
+            ]
+          }
+        },
+        {
+          "treatment_id": "GB-E",
+          "name": "Gradient boosting on enrolment data",
+          "role": "baseline",
+          "model": "HistGradientBoostingClassifier",
+          "inputs": [
+            "E"
+          ],
+          "grid": {
+            "learning_rate": [
+              0.05,
+              0.1
+            ],
+            "max_leaf_nodes": [
+              15,
+              31
+            ],
+            "l2_regularization": [
+              0,
+              1
+            ]
+          }
+        },
+        {
+          "treatment_id": "GB-ES1",
+          "name": "Gradient boosting on enrolment data and first-semester results",
+          "role": "proposed",
+          "model": "HistGradientBoostingClassifier",
+          "inputs": [
+            "E",
+            "S1"
+          ],
+          "grid": {
+            "learning_rate": [
+              0.05,
+              0.1
+            ],
+            "max_leaf_nodes": [
+              15,
+              31
+            ],
+            "l2_regularization": [
+              0,
+              1
+            ]
+          }
+        },
+        {
+          "treatment_id": "GB-ES1U",
+          "name": "GB-ES1 with the three undated columns added",
+          "role": "sensitivity",
+          "model": "HistGradientBoostingClassifier",
+          "inputs": [
+            "E",
+            "S1",
+            "U"
+          ],
+          "grid": {
+            "learning_rate": [
+              0.05,
+              0.1
+            ],
+            "max_leaf_nodes": [
+              15,
+              31
+            ],
+            "l2_regularization": [
+              0,
+              1
+            ]
+          }
+        }
+      ],
+      "metrics": [
+        {
+          "metric_id": "recall_at_20",
+          "name": "Recall at 20% flagged",
+          "definition": "Share of all dropouts in the test set found among the 20% of students ranked most at risk",
+          "unit": "share of dropouts",
+          "direction": "higher",
+          "aggregation": "mean over the five splits",
+          "granularity": "test set of one split",
+          "primary": true,
+          "valid_min": 0,
+          "valid_max": 0.510908
+        },
+        {
+          "metric_id": "auroc",
+          "name": "AUROC",
+          "definition": "Area under the ROC curve on the test set",
+          "unit": "probability",
+          "direction": "higher",
+          "aggregation": "mean over the five splits",
+          "granularity": "test set of one split",
+          "primary": false,
+          "valid_min": 0,
+          "valid_max": 1
+        },
+        {
+          "metric_id": "brier",
+          "name": "Brier score",
+          "definition": "Mean squared error of the predicted dropout probability on the test set",
+          "unit": "squared probability",
+          "direction": "lower",
+          "aggregation": "mean over the five splits",
+          "granularity": "test set of one split",
+          "primary": false,
+          "valid_min": 0,
+          "valid_max": 1
+        }
+      ],
+      "hypotheses": [
+        {
+          "hypothesis_id": "H1",
+          "statement": "GB-ES1 has higher recall at 20% flagged than GB-E, by at least 0.05",
+          "priority": "primary",
+          "status": "planned",
+          "reason": null,
+          "metric_ids": [
+            "recall_at_20"
+          ]
+        },
+        {
+          "hypothesis_id": "H2",
+          "statement": "The gain of H1 is larger for students whose admission grade is below the median of the training part",
+          "priority": "primary",
+          "status": "planned",
+          "reason": null,
+          "metric_ids": [
+            "recall_at_20"
+          ]
+        },
+        {
+          "hypothesis_id": "H4",
+          "statement": "GB-E has higher recall at 20% flagged than LR-E on the same inputs",
+          "priority": "primary",
+          "status": "planned",
+          "reason": null,
+          "metric_ids": [
+            "recall_at_20"
+          ]
+        },
+        {
+          "hypothesis_id": "H3",
+          "statement": "The gain of H1 holds when earlier cohorts train and later cohorts test",
+          "priority": "secondary",
+          "status": "deferred",
+          "reason": "The data has no entry year, only the yearly macro values that stand for it",
+          "metric_ids": [
+            "recall_at_20"
+          ]
+        },
+        {
+          "hypothesis_id": "H5",
+          "statement": "GB-ES1 is equally well calibrated for women and men",
+          "priority": "secondary",
+          "status": "deferred",
+          "reason": "Deferred in the plan",
+          "metric_ids": [
+            "recall_at_20"
+          ]
+        },
+        {
+          "hypothesis_id": "H6",
+          "statement": "Second-semester results add to GB-ES1",
+          "priority": "secondary",
+          "status": "deferred",
+          "reason": "They arrive after the decision point",
+          "metric_ids": [
+            "recall_at_20"
+          ]
+        }
+      ],
+      "analyses": [
+        {
+          "analysis_id": "A1",
+          "analysis_class": "confirmatory",
+          "hypothesis_ids": [
+            "H1"
+          ],
+          "metric_id": "recall_at_20",
+          "estimand": "Mean gain in recall at 20% flagged of GB-ES1 over GB-E",
+          "comparison": "GB-ES1 vs GB-E, paired by split",
+          "method": "Paired bootstrap over test students, 10,000 resamples within each split, averaged over the five splits",
+          "interval": "95% percentile interval",
+          "unit_of_analysis": "student",
+          "multiplicity": "Three planned comparisons, each with its own decision rule; no correction",
+          "failure_policy": "Every planned run is analysed; a failed run is reported, never dropped",
+          "decision": {
+            "null_value": 0.0,
+            "direction": "greater",
+            "min_effect": 0.05
+          }
+        },
+        {
+          "analysis_id": "A2",
+          "analysis_class": "confirmatory",
+          "hypothesis_ids": [
+            "H2"
+          ],
+          "metric_id": "recall_at_20",
+          "estimand": "Gain of A1 below the median admission grade minus the gain above it",
+          "comparison": "GB-ES1 vs GB-E, below vs above the median admission grade of the training part",
+          "method": "Paired bootstrap over test students, 10,000 resamples within each split, averaged over the five splits",
+          "interval": "95% percentile interval",
+          "unit_of_analysis": "student",
+          "multiplicity": "Three planned comparisons, each with its own decision rule; no correction",
+          "failure_policy": "Every planned run is analysed; a failed run is reported, never dropped",
+          "decision": {
+            "null_value": 0.0,
+            "direction": "greater",
+            "min_effect": null
+          }
+        },
+        {
+          "analysis_id": "A3",
+          "analysis_class": "confirmatory",
+          "hypothesis_ids": [
+            "H4"
+          ],
+          "metric_id": "recall_at_20",
+          "estimand": "Mean gain in recall at 20% flagged of GB-E over LR-E",
+          "comparison": "GB-E vs LR-E, paired by split",
+          "method": "Paired bootstrap over test students, 10,000 resamples within each split, averaged over the five splits",
+          "interval": "95% percentile interval",
+          "unit_of_analysis": "student",
+          "multiplicity": "Three planned comparisons, each with its own decision rule; no correction",
+          "failure_policy": "Every planned run is analysed; a failed run is reported, never dropped",
+          "decision": {
+            "null_value": 0.0,
+            "direction": "greater",
+            "min_effect": null
+          }
+        },
+        {
+          "analysis_id": "A4",
+          "analysis_class": "exploratory",
+          "hypothesis_ids": [],
+          "metric_id": "recall_at_20",
+          "estimand": "Recall at 20% flagged of GB-ES1 by course, for courses with at least 30 test students",
+          "comparison": "None: one value per course",
+          "method": "Recall within each course, averaged over the five splits",
+          "interval": null,
+          "unit_of_analysis": "course",
+          "multiplicity": null,
+          "failure_policy": "Courses under 30 test students are not reported",
+          "decision": null
+        },
+        {
+          "analysis_id": "SA",
+          "analysis_class": "exploratory",
+          "hypothesis_ids": [],
+          "metric_id": "recall_at_20",
+          "estimand": "Change in recall at 20% flagged when the undated columns are added to GB-ES1",
+          "comparison": "GB-ES1U vs GB-ES1, paired by split",
+          "method": "Paired bootstrap over test students, 10,000 resamples within each split, averaged over the five splits",
+          "interval": "95% percentile interval",
+          "unit_of_analysis": "student",
+          "multiplicity": null,
+          "failure_policy": "Sensitivity only, never confirmatory",
+          "decision": null
+        }
+      ],
+      "decision_rule": "H1 is supported if the interval lies above 0 and the estimate is at least 0.05. H2 and H4 are supported if the interval lies above 0. An interval that includes 0 is no clear difference, never evidence of none.",
+      "exclusion_rule": "Students still enrolled are excluded: their final outcome is not known yet",
+      "prior_knowledge": [
+        "Read the data descriptor and its permutation-importance results",
+        "Looked at the column list, the distinct values per column and the three class counts",
+        "No other relation to the outcome was examined; no model was fit before the lock"
+      ]
+    },
+    "lock": {
+      "ees_version": 1,
+      "ees_sha256": "b17aab7151c0cf8621146aad8aab7bbbce37ff499232722b0acab370b2c94620",
+      "matrix_sha256": "b0f8c6ce17aa3662673d2392a6ac78618e39174973c86b60551fb93b0f7984d8",
+      "frozen_at": "2026-10-27T10:50:10Z",
+      "frozen_by": "Study team"
+    },
+    "amendments": [],
+    "deviations": [
+      {
+        "deviation_id": "D1",
+        "kind": "error",
+        "description": "Gradient boosting used the model's own categorical handling, not one-hot codes",
+        "planned": "one-hot categories",
+        "ran": "native categories",
+        "found": "At review of the code, after the first full run",
+        "declared_at": "2026-10-27T10:53:15Z",
+        "severity": "minor",
+        "affected_run_ids": [
+          "t06",
+          "t07",
+          "t08",
+          "t09",
+          "t10",
+          "t11",
+          "t12",
+          "t13",
+          "t14",
+          "t15",
+          "t16",
+          "t17",
+          "t18",
+          "t19",
+          "t20"
+        ],
+        "remediation": "The boosting runs were repeated exactly as planned; both versions are reported",
+        "check": {
+          "artifact_ids": [
+            "trace-t06-onehot",
+            "trace-t07-onehot",
+            "trace-t08-onehot",
+            "trace-t09-onehot",
+            "trace-t10-onehot",
+            "trace-t11-onehot",
+            "trace-t12-onehot",
+            "trace-t13-onehot",
+            "trace-t14-onehot",
+            "trace-t15-onehot",
+            "trace-t16-onehot",
+            "trace-t17-onehot",
+            "trace-t18-onehot",
+            "trace-t19-onehot",
+            "trace-t20-onehot"
+          ],
+          "results": [
+            {
+              "analysis_id": "A1",
+              "estimate": 0.114789,
+              "ci_low": 0.096909,
+              "ci_high": 0.133696
+            },
+            {
+              "analysis_id": "A2",
+              "estimate": -0.053018,
+              "ci_low": -0.125641,
+              "ci_high": 0.010151
+            },
+            {
+              "analysis_id": "A3",
+              "estimate": 0.001408,
+              "ci_low": -0.010189,
+              "ci_high": 0.017345
+            }
+          ],
+          "verdicts_unchanged": true
+        }
+      }
+    ]
+  },
+  "design": {
+    "matrix_id": "MX-25CD",
+    "ees_version": 1,
+    "sha256": "b0f8c6ce17aa3662673d2392a6ac78618e39174973c86b60551fb93b0f7984d8",
+    "generation_mode": "full",
+    "jobs": [
+      {
+        "job_id": "LR-E/1",
+        "treatment_id": "LR-E",
+        "levels": {
+          "model": "LR-E",
+          "seed": "1"
+        },
+        "seed": 1,
+        "split_id": "split-1"
+      },
+      {
+        "job_id": "LR-E/2",
+        "treatment_id": "LR-E",
+        "levels": {
+          "model": "LR-E",
+          "seed": "2"
+        },
+        "seed": 2,
+        "split_id": "split-2"
+      },
+      {
+        "job_id": "LR-E/3",
+        "treatment_id": "LR-E",
+        "levels": {
+          "model": "LR-E",
+          "seed": "3"
+        },
+        "seed": 3,
+        "split_id": "split-3"
+      },
+      {
+        "job_id": "LR-E/4",
+        "treatment_id": "LR-E",
+        "levels": {
+          "model": "LR-E",
+          "seed": "4"
+        },
+        "seed": 4,
+        "split_id": "split-4"
+      },
+      {
+        "job_id": "LR-E/5",
+        "treatment_id": "LR-E",
+        "levels": {
+          "model": "LR-E",
+          "seed": "5"
+        },
+        "seed": 5,
+        "split_id": "split-5"
+      },
+      {
+        "job_id": "GB-E/1",
+        "treatment_id": "GB-E",
+        "levels": {
+          "model": "GB-E",
+          "seed": "1"
+        },
+        "seed": 1,
+        "split_id": "split-1"
+      },
+      {
+        "job_id": "GB-E/2",
+        "treatment_id": "GB-E",
+        "levels": {
+          "model": "GB-E",
+          "seed": "2"
+        },
+        "seed": 2,
+        "split_id": "split-2"
+      },
+      {
+        "job_id": "GB-E/3",
+        "treatment_id": "GB-E",
+        "levels": {
+          "model": "GB-E",
+          "seed": "3"
+        },
+        "seed": 3,
+        "split_id": "split-3"
+      },
+      {
+        "job_id": "GB-E/4",
+        "treatment_id": "GB-E",
+        "levels": {
+          "model": "GB-E",
+          "seed": "4"
+        },
+        "seed": 4,
+        "split_id": "split-4"
+      },
+      {
+        "job_id": "GB-E/5",
+        "treatment_id": "GB-E",
+        "levels": {
+          "model": "GB-E",
+          "seed": "5"
+        },
+        "seed": 5,
+        "split_id": "split-5"
+      },
+      {
+        "job_id": "GB-ES1/1",
+        "treatment_id": "GB-ES1",
+        "levels": {
+          "model": "GB-ES1",
+          "seed": "1"
+        },
+        "seed": 1,
+        "split_id": "split-1"
+      },
+      {
+        "job_id": "GB-ES1/2",
+        "treatment_id": "GB-ES1",
+        "levels": {
+          "model": "GB-ES1",
+          "seed": "2"
+        },
+        "seed": 2,
+        "split_id": "split-2"
+      },
+      {
+        "job_id": "GB-ES1/3",
+        "treatment_id": "GB-ES1",
+        "levels": {
+          "model": "GB-ES1",
+          "seed": "3"
+        },
+        "seed": 3,
+        "split_id": "split-3"
+      },
+      {
+        "job_id": "GB-ES1/4",
+        "treatment_id": "GB-ES1",
+        "levels": {
+          "model": "GB-ES1",
+          "seed": "4"
+        },
+        "seed": 4,
+        "split_id": "split-4"
+      },
+      {
+        "job_id": "GB-ES1/5",
+        "treatment_id": "GB-ES1",
+        "levels": {
+          "model": "GB-ES1",
+          "seed": "5"
+        },
+        "seed": 5,
+        "split_id": "split-5"
+      },
+      {
+        "job_id": "GB-ES1U/1",
+        "treatment_id": "GB-ES1U",
+        "levels": {
+          "model": "GB-ES1U",
+          "seed": "1"
+        },
+        "seed": 1,
+        "split_id": "split-1"
+      },
+      {
+        "job_id": "GB-ES1U/2",
+        "treatment_id": "GB-ES1U",
+        "levels": {
+          "model": "GB-ES1U",
+          "seed": "2"
+        },
+        "seed": 2,
+        "split_id": "split-2"
+      },
+      {
+        "job_id": "GB-ES1U/3",
+        "treatment_id": "GB-ES1U",
+        "levels": {
+          "model": "GB-ES1U",
+          "seed": "3"
+        },
+        "seed": 3,
+        "split_id": "split-3"
+      },
+      {
+        "job_id": "GB-ES1U/4",
+        "treatment_id": "GB-ES1U",
+        "levels": {
+          "model": "GB-ES1U",
+          "seed": "4"
+        },
+        "seed": 4,
+        "split_id": "split-4"
+      },
+      {
+        "job_id": "GB-ES1U/5",
+        "treatment_id": "GB-ES1U",
+        "levels": {
+          "model": "GB-ES1U",
+          "seed": "5"
+        },
+        "seed": 5,
+        "split_id": "split-5"
+      }
+    ],
+    "randomization": {
+      "method": "One stratified split per seed; every model sees the same split in each seed",
+      "seeds": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "splits": [
+        {
+          "split_id": "split-1",
+          "seed": 1,
+          "method": "Stratified 80/20 train/test split",
+          "hash": "d929170e",
+          "n_train": 2904,
+          "n_test": 726,
+          "facts": {
+            "test_dropouts": 284,
+            "median_admission": 126.7
+          }
+        },
+        {
+          "split_id": "split-2",
+          "seed": 2,
+          "method": "Stratified 80/20 train/test split",
+          "hash": "a63761e9",
+          "n_train": 2904,
+          "n_test": 726,
+          "facts": {
+            "test_dropouts": 284,
+            "median_admission": 126.6
+          }
+        },
+        {
+          "split_id": "split-3",
+          "seed": 3,
+          "method": "Stratified 80/20 train/test split",
+          "hash": "b7b3657c",
+          "n_train": 2904,
+          "n_test": 726,
+          "facts": {
+            "test_dropouts": 284,
+            "median_admission": 126.8
+          }
+        },
+        {
+          "split_id": "split-4",
+          "seed": 4,
+          "method": "Stratified 80/20 train/test split",
+          "hash": "7ae7ebc4",
+          "n_train": 2904,
+          "n_test": 726,
+          "facts": {
+            "test_dropouts": 284,
+            "median_admission": 126.8
+          }
+        },
+        {
+          "split_id": "split-5",
+          "seed": 5,
+          "method": "Stratified 80/20 train/test split",
+          "hash": "d75d9ed7",
+          "n_train": 2904,
+          "n_test": 726,
+          "facts": {
+            "test_dropouts": 284,
+            "median_admission": 126.3
+          }
+        }
+      ]
+    }
+  },
+  "execution": {
+    "started_at": "2026-10-27T10:51:26Z",
+    "runs": [
+      {
+        "run_id": "t01",
+        "job_id": "LR-E/1",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t02",
+        "job_id": "LR-E/2",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t03",
+        "job_id": "LR-E/3",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t04",
+        "job_id": "LR-E/4",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t05",
+        "job_id": "LR-E/5",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t06",
+        "job_id": "GB-E/1",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t07",
+        "job_id": "GB-E/2",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t08",
+        "job_id": "GB-E/3",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t09",
+        "job_id": "GB-E/4",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t10",
+        "job_id": "GB-E/5",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t11",
+        "job_id": "GB-ES1/1",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t12",
+        "job_id": "GB-ES1/2",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t13",
+        "job_id": "GB-ES1/3",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t14",
+        "job_id": "GB-ES1/4",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t15",
+        "job_id": "GB-ES1/5",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t16",
+        "job_id": "GB-ES1U/1",
+        "ees_version": 1,
+        "phase": "exploratory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t17",
+        "job_id": "GB-ES1U/2",
+        "ees_version": 1,
+        "phase": "exploratory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t18",
+        "job_id": "GB-ES1U/3",
+        "ees_version": 1,
+        "phase": "exploratory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t19",
+        "job_id": "GB-ES1U/4",
+        "ees_version": 1,
+        "phase": "exploratory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "t20",
+        "job_id": "GB-ES1U/5",
+        "ees_version": 1,
+        "phase": "exploratory",
+        "status": "completed",
+        "status_reason": null
+      }
+    ],
+    "attempts": [
+      {
+        "attempt_id": "t01.1",
+        "run_id": "t01",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t02.1",
+        "run_id": "t02",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t03.1",
+        "run_id": "t03",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t04.1",
+        "run_id": "t04",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t05.1",
+        "run_id": "t05",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t06.1",
+        "run_id": "t06",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t07.1",
+        "run_id": "t07",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t08.1",
+        "run_id": "t08",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t09.1",
+        "run_id": "t09",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t10.1",
+        "run_id": "t10",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t11.1",
+        "run_id": "t11",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t12.1",
+        "run_id": "t12",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t13.1",
+        "run_id": "t13",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t14.1",
+        "run_id": "t14",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t15.1",
+        "run_id": "t15",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t16.1",
+        "run_id": "t16",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t17.1",
+        "run_id": "t17",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t18.1",
+        "run_id": "t18",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t19.1",
+        "run_id": "t19",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      },
+      {
+        "attempt_id": "t20.1",
+        "run_id": "t20",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": "laptop",
+        "worker": "laptop-cpu"
+      }
+    ],
+    "resource_usage": []
+  },
+  "results": {
+    "observations": [
+      {
+        "observation_id": "t01.recall_at_20",
+        "run_id": "t01",
+        "attempt_id": "t01.1",
+        "metric_id": "recall_at_20",
+        "status": "recorded",
+        "value": 0.3873
+      },
+      {
+        "observation_id": "t01.auroc",
+        "run_id": "t01",
+        "attempt_id": "t01.1",
+        "metric_id": "auroc",
+        "status": "recorded",
+        "value": 0.7845
+      },
+      {
+        "observation_id": "t01.brier",
+        "run_id": "t01",
+        "attempt_id": "t01.1",
+        "metric_id": "brier",
+        "status": "recorded",
+        "value": 0.1836
+      },
+      {
+        "observation_id": "t02.recall_at_20",
+        "run_id": "t02",
+        "attempt_id": "t02.1",
+        "metric_id": "recall_at_20",
+        "status": "recorded",
+        "value": 0.3944
+      },
+      {
+        "observation_id": "t02.auroc",
+        "run_id": "t02",
+        "attempt_id": "t02.1",
+        "metric_id": "auroc",
+        "status": "recorded",
+        "value": 0.7884
+      },
+      {
+        "observation_id": "t02.brier",
+        "run_id": "t02",
+        "attempt_id": "t02.1",
+        "metric_id": "brier",
+        "status": "recorded",
+        "value": 0.18
+      },
+      {
+        "observation_id": "t03.recall_at_20",
+        "run_id": "t03",
+        "attempt_id": "t03.1",
+        "metric_id": "recall_at_20",
+        "status": "recorded",
+        "value": 0.3908
+      },
+      {
+        "observation_id": "t03.auroc",
+        "run_id": "t03",
+        "attempt_id": "t03.1",
+        "metric_id": "auroc",
+        "status": "recorded",
+        "value": 0.7934
+      },
+      {
+        "observation_id": "t03.brier",
+        "run_id": "t03",
+        "attempt_id": "t03.1",
+        "metric_id": "brier",
+        "status": "recorded",
+        "value": 0.1794
+      },
+      {
+        "observation_id": "t04.recall_at_20",
+        "run_id": "t04",
+        "attempt_id": "t04.1",
+        "metric_id": "recall_at_20",
+        "status": "recorded",
+        "value": 0.3979
+      },
+      {
+        "observation_id": "t04.auroc",
+        "run_id": "t04",
+        "attempt_id": "t04.1",
+        "metric_id": "auroc",
+        "status": "recorded",
+        "value": 0.7724
+      },
+      {
+        "observation_id": "t04.brier",
+        "run_id": "t04",
+        "attempt_id": "t04.1",
+        "metric_id": "brier",
+        "status": "recorded",
+        "value": 0.1853
+      },
+      {
+        "observation_id": "t05.recall_at_20",
+        "run_id": "t05",
+        "attempt_id": "t05.1",
+        "metric_id": "recall_at_20",
+        "status": "recorded",
+        "value": 0.3873
+      },
+      {
+        "observation_id": "t05.auroc",
+        "run_id": "t05",
+        "attempt_id": "t05.1",
+        "metric_id": "auroc",
+        "status": "recorded",
+        "value": 0.7784
+      },
+      {
+        "observation_id": "t05.brier",
+        "run_id": "t05",
+        "attempt_id": "t05.1",
+        "metric_id": "brier",
+        "status": "recorded",
+        "value": 0.1831
+      },
+      {
+        "observation_id": "t06.recall_at_20",
+        "run_id": "t06",
+        "attempt_id": "t06.1",
+        "metric_id": "recall_at_20",
+        "status": "recorded",
+        "value": 0.3768
+      },
+      {
+        "observation_id": "t06.auroc",
+        "run_id": "t06",
+        "attempt_id": "t06.1",
+        "metric_id": "auroc",
+        "status": "recorded",
+        "value": 0.7845
+      },
+      {
+        "observation_id": "t06.brier",
+        "run_id": "t06",
+        "attempt_id": "t06.1",
+        "metric_id": "brier",
+        "status": "recorded",
+        "value": 0.1831
+      },
+      {
+        "observation_id": "t07.recall_at_20",
+        "run_id": "t07",
+        "attempt_id": "t07.1",
+        "metric_id": "recall_at_20",
+        "status": "recorded",
+        "value": 0.3944
+      },
+      {
+        "observation_id": "t07.auroc",
+        "run_id": "t07",
+        "attempt_id": "t07.1",
+        "metric_id": "auroc",
+        "status": "recorded",
+        "value": 0.7963
+      },
+      {
+        "observation_id": "t07.brier",
+        "run_id": "t07",
+        "attempt_id": "t07.1",
+        "metric_id": "brier",
+        "status": "recorded",
+        "value": 0.1758
+      },
+      {
+        "observation_id": "t08.recall_at_20",
+        "run_id": "t08",
+        "attempt_id": "t08.1",
+        "metric_id": "recall_at_20",
+        "status": "recorded",
+        "value": 0.4014
+      },
+      {
+        "observation_id": "t08.auroc",
+        "run_id": "t08",
+        "attempt_id": "t08.1",
+        "metric_id": "auroc",
+        "status": "recorded",
+        "value": 0.7864
+      },
+      {
+        "observation_id": "t08.brier",
+        "run_id": "t08",
+        "attempt_id": "t08.1",
+        "metric_id": "brier",
+        "status": "recorded",
+        "value": 0.1797
+      },
+      {
+        "observation_id": "t09.recall_at_20",
+        "run_id": "t09",
+        "attempt_id": "t09.1",
+        "metric_id": "recall_at_20",
+        "status": "recorded",
+        "value": 0.412
+      },
+      {
+        "observation_id": "t09.auroc",
+        "run_id": "t09",
+        "attempt_id": "t09.1",
+        "metric_id": "auroc",
+        "status": "recorded",
+        "value": 0.7849
+      },
+      {
+        "observation_id": "t09.brier",
+        "run_id": "t09",
+        "attempt_id": "t09.1",
+        "metric_id": "brier",
+        "status": "recorded",
+        "value": 0.1804
+      },
+      {
+        "observation_id": "t10.recall_at_20",
+        "run_id": "t10",
+        "attempt_id": "t10.1",
+        "metric_id": "recall_at_20",
+        "status": "recorded",
+        "value": 0.3944
+      },
+      {
+        "observation_id": "t10.auroc",
+        "run_id": "t10",
+        "attempt_id": "t10.1",
+        "metric_id": "auroc",
+        "status": "recorded",
+        "value": 0.7872
+      },
+      {
+        "observation_id": "t10.brier",
+        "run_id": "t10",
+        "attempt_id": "t10.1",
+        "metric_id": "brier",
+        "status": "recorded",
+        "value": 0.178
+      },
+      {
+        "observation_id": "t11.recall_at_20",
+        "run_id": "t11",
+        "attempt_id": "t11.1",
+        "metric_id": "recall_at_20",
+        "status": "recorded",
+        "value": 0.507
+      },
+      {
+        "observation_id": "t11.auroc",
+        "run_id": "t11",
+        "attempt_id": "t11.1",
+        "metric_id": "auroc",
+        "status": "recorded",
+        "value": 0.9354
+      },
+      {
+        "observation_id": "t11.brier",
+        "run_id": "t11",
+        "attempt_id": "t11.1",
+        "metric_id": "brier",
+        "status": "recorded",
+        "value": 0.0886
+      },
+      {
+        "observation_id": "t12.recall_at_20",
+        "run_id": "t12",
+        "attempt_id": "t12.1",
+        "metric_id": "recall_at_20",
+        "status": "recorded",
+        "value": 0.5035
+      },
+      {
+        "observation_id": "t12.auroc",
+        "run_id": "t12",
+        "attempt_id": "t12.1",
+        "metric_id": "auroc",
+        "status": "recorded",
+        "value": 0.9158
+      },
+      {
+        "observation_id": "t12.brier",
+        "run_id": "t12",
+        "attempt_id": "t12.1",
+        "metric_id": "brier",
+        "status": "recorded",
+        "value": 0.1024
+      },
+      {
+        "observation_id": "t13.recall_at_20",
+        "run_id": "t13",
+        "attempt_id": "t13.1",
+        "metric_id": "recall_at_20",
+        "status": "recorded",
+        "value": 0.5106
+      },
+      {
+        "observation_id": "t13.auroc",
+        "run_id": "t13",
+        "attempt_id": "t13.1",
+        "metric_id": "auroc",
+        "status": "recorded",
+        "value": 0.9267
+      },
+      {
+        "observation_id": "t13.brier",
+        "run_id": "t13",
+        "attempt_id": "t13.1",
+        "metric_id": "brier",
+        "status": "recorded",
+        "value": 0.093
+      },
+      {
+        "observation_id": "t14.recall_at_20",
+        "run_id": "t14",
+        "attempt_id": "t14.1",
+        "metric_id": "recall_at_20",
+        "status": "recorded",
+        "value": 0.5035
+      },
+      {
+        "observation_id": "t14.auroc",
+        "run_id": "t14",
+        "attempt_id": "t14.1",
+        "metric_id": "auroc",
+        "status": "recorded",
+        "value": 0.9091
+      },
+      {
+        "observation_id": "t14.brier",
+        "run_id": "t14",
+        "attempt_id": "t14.1",
+        "metric_id": "brier",
+        "status": "recorded",
+        "value": 0.1048
+      },
+      {
+        "observation_id": "t15.recall_at_20",
+        "run_id": "t15",
+        "attempt_id": "t15.1",
+        "metric_id": "recall_at_20",
+        "status": "recorded",
+        "value": 0.5106
+      },
+      {
+        "observation_id": "t15.auroc",
+        "run_id": "t15",
+        "attempt_id": "t15.1",
+        "metric_id": "auroc",
+        "status": "recorded",
+        "value": 0.926
+      },
+      {
+        "observation_id": "t15.brier",
+        "run_id": "t15",
+        "attempt_id": "t15.1",
+        "metric_id": "brier",
+        "status": "recorded",
+        "value": 0.0966
+      },
+      {
+        "observation_id": "t16.recall_at_20",
+        "run_id": "t16",
+        "attempt_id": "t16.1",
+        "metric_id": "recall_at_20",
+        "status": "recorded",
+        "value": 0.5106
+      },
+      {
+        "observation_id": "t16.auroc",
+        "run_id": "t16",
+        "attempt_id": "t16.1",
+        "metric_id": "auroc",
+        "status": "recorded",
+        "value": 0.9523
+      },
+      {
+        "observation_id": "t16.brier",
+        "run_id": "t16",
+        "attempt_id": "t16.1",
+        "metric_id": "brier",
+        "status": "recorded",
+        "value": 0.0741
+      },
+      {
+        "observation_id": "t17.recall_at_20",
+        "run_id": "t17",
+        "attempt_id": "t17.1",
+        "metric_id": "recall_at_20",
+        "status": "recorded",
+        "value": 0.5106
+      },
+      {
+        "observation_id": "t17.auroc",
+        "run_id": "t17",
+        "attempt_id": "t17.1",
+        "metric_id": "auroc",
+        "status": "recorded",
+        "value": 0.9304
+      },
+      {
+        "observation_id": "t17.brier",
+        "run_id": "t17",
+        "attempt_id": "t17.1",
+        "metric_id": "brier",
+        "status": "recorded",
+        "value": 0.0864
+      },
+      {
+        "observation_id": "t18.recall_at_20",
+        "run_id": "t18",
+        "attempt_id": "t18.1",
+        "metric_id": "recall_at_20",
+        "status": "recorded",
+        "value": 0.5141
+      },
+      {
+        "observation_id": "t18.auroc",
+        "run_id": "t18",
+        "attempt_id": "t18.1",
+        "metric_id": "auroc",
+        "status": "recorded",
+        "value": 0.9354
+      },
+      {
+        "observation_id": "t18.brier",
+        "run_id": "t18",
+        "attempt_id": "t18.1",
+        "metric_id": "brier",
+        "status": "recorded",
+        "value": 0.0825
+      },
+      {
+        "observation_id": "t19.recall_at_20",
+        "run_id": "t19",
+        "attempt_id": "t19.1",
+        "metric_id": "recall_at_20",
+        "status": "recorded",
+        "value": 0.5035
+      },
+      {
+        "observation_id": "t19.auroc",
+        "run_id": "t19",
+        "attempt_id": "t19.1",
+        "metric_id": "auroc",
+        "status": "recorded",
+        "value": 0.9247
+      },
+      {
+        "observation_id": "t19.brier",
+        "run_id": "t19",
+        "attempt_id": "t19.1",
+        "metric_id": "brier",
+        "status": "recorded",
+        "value": 0.0912
+      },
+      {
+        "observation_id": "t20.recall_at_20",
+        "run_id": "t20",
+        "attempt_id": "t20.1",
+        "metric_id": "recall_at_20",
+        "status": "recorded",
+        "value": 0.507
+      },
+      {
+        "observation_id": "t20.auroc",
+        "run_id": "t20",
+        "attempt_id": "t20.1",
+        "metric_id": "auroc",
+        "status": "recorded",
+        "value": 0.9462
+      },
+      {
+        "observation_id": "t20.brier",
+        "run_id": "t20",
+        "attempt_id": "t20.1",
+        "metric_id": "brier",
+        "status": "recorded",
+        "value": 0.078
+      }
+    ],
+    "descriptives": [
+      {
+        "descriptive_id": "ceiling",
+        "analysis_id": null,
+        "metric_id": "recall_at_20",
+        "label": "Highest recall at 20% flagged the data allows",
+        "value": 0.510908,
+        "n": null,
+        "unit": "share of dropouts",
+        "run_ids": []
+      },
+      {
+        "descriptive_id": "A5",
+        "analysis_id": "A5",
+        "metric_id": null,
+        "label": "Share of flagged dropouts with no first-semester evaluation",
+        "value": 0.223658,
+        "n": 720,
+        "unit": "share of flagged dropouts",
+        "run_ids": [
+          "t11",
+          "t12",
+          "t13",
+          "t14",
+          "t15"
+        ]
+      },
+      {
+        "descriptive_id": "A4-171",
+        "analysis_id": "A4",
+        "metric_id": "recall_at_20",
+        "label": "Course 171",
+        "value": 0.0,
+        "n": 34,
+        "unit": "share of dropouts",
+        "run_ids": [
+          "t11",
+          "t12",
+          "t13",
+          "t14",
+          "t15"
+        ]
+      },
+      {
+        "descriptive_id": "A4-8014",
+        "analysis_id": "A4",
+        "metric_id": "recall_at_20",
+        "label": "Course 8014",
+        "value": 0.578019,
+        "n": 39,
+        "unit": "share of dropouts",
+        "run_ids": [
+          "t11",
+          "t12",
+          "t13",
+          "t14",
+          "t15"
+        ]
+      },
+      {
+        "descriptive_id": "A4-9070",
+        "analysis_id": "A4",
+        "metric_id": "recall_at_20",
+        "label": "Course 9070",
+        "value": 0.328283,
+        "n": 37,
+        "unit": "share of dropouts",
+        "run_ids": [
+          "t11",
+          "t12",
+          "t13",
+          "t14",
+          "t15"
+        ]
+      },
+      {
+        "descriptive_id": "A4-9085",
+        "analysis_id": "A4",
+        "metric_id": "recall_at_20",
+        "label": "Course 9085",
+        "value": 0.414348,
+        "n": 52,
+        "unit": "share of dropouts",
+        "run_ids": [
+          "t11",
+          "t12",
+          "t13",
+          "t14",
+          "t15"
+        ]
+      },
+      {
+        "descriptive_id": "A4-9147",
+        "analysis_id": "A4",
+        "metric_id": "recall_at_20",
+        "label": "Course 9147",
+        "value": 0.611642,
+        "n": 53,
+        "unit": "share of dropouts",
+        "run_ids": [
+          "t11",
+          "t12",
+          "t13",
+          "t14",
+          "t15"
+        ]
+      },
+      {
+        "descriptive_id": "A4-9238",
+        "analysis_id": "A4",
+        "metric_id": "recall_at_20",
+        "label": "Course 9238",
+        "value": 0.486667,
+        "n": 60,
+        "unit": "share of dropouts",
+        "run_ids": [
+          "t11",
+          "t12",
+          "t13",
+          "t14",
+          "t15"
+        ]
+      },
+      {
+        "descriptive_id": "A4-9254",
+        "analysis_id": "A4",
+        "metric_id": "recall_at_20",
+        "label": "Course 9254",
+        "value": 0.616914,
+        "n": 43,
+        "unit": "share of dropouts",
+        "run_ids": [
+          "t11",
+          "t12",
+          "t13",
+          "t14",
+          "t15"
+        ]
+      },
+      {
+        "descriptive_id": "A4-9500",
+        "analysis_id": "A4",
+        "metric_id": "recall_at_20",
+        "label": "Course 9500",
+        "value": 0.51673,
+        "n": 134,
+        "unit": "share of dropouts",
+        "run_ids": [
+          "t11",
+          "t12",
+          "t13",
+          "t14",
+          "t15"
+        ]
+      },
+      {
+        "descriptive_id": "A4-9670",
+        "analysis_id": "A4",
+        "metric_id": "recall_at_20",
+        "label": "Course 9670",
+        "value": 0.518182,
+        "n": 44,
+        "unit": "share of dropouts",
+        "run_ids": [
+          "t11",
+          "t12",
+          "t13",
+          "t14",
+          "t15"
+        ]
+      },
+      {
+        "descriptive_id": "A4-9773",
+        "analysis_id": "A4",
+        "metric_id": "recall_at_20",
+        "label": "Course 9773",
+        "value": 0.422635,
+        "n": 58,
+        "unit": "share of dropouts",
+        "run_ids": [
+          "t11",
+          "t12",
+          "t13",
+          "t14",
+          "t15"
+        ]
+      },
+      {
+        "descriptive_id": "A4-9991",
+        "analysis_id": "A4",
+        "metric_id": "recall_at_20",
+        "label": "Course 9991",
+        "value": 0.68963,
+        "n": 41,
+        "unit": "share of dropouts",
+        "run_ids": [
+          "t11",
+          "t12",
+          "t13",
+          "t14",
+          "t15"
+        ]
+      },
+      {
+        "descriptive_id": "mean-LR-E-recall_at_20",
+        "analysis_id": null,
+        "metric_id": "recall_at_20",
+        "label": "LR-E, mean over five splits",
+        "value": 0.391549,
+        "n": 5,
+        "unit": "share of dropouts",
+        "run_ids": [
+          "t01",
+          "t02",
+          "t03",
+          "t04",
+          "t05"
+        ]
+      },
+      {
+        "descriptive_id": "mean-LR-E-auroc",
+        "analysis_id": null,
+        "metric_id": "auroc",
+        "label": "LR-E, mean over five splits",
+        "value": 0.783417,
+        "n": 5,
+        "unit": "probability",
+        "run_ids": [
+          "t01",
+          "t02",
+          "t03",
+          "t04",
+          "t05"
+        ]
+      },
+      {
+        "descriptive_id": "mean-LR-E-brier",
+        "analysis_id": null,
+        "metric_id": "brier",
+        "label": "LR-E, mean over five splits",
+        "value": 0.182289,
+        "n": 5,
+        "unit": "squared probability",
+        "run_ids": [
+          "t01",
+          "t02",
+          "t03",
+          "t04",
+          "t05"
+        ]
+      },
+      {
+        "descriptive_id": "mean-GB-E-recall_at_20",
+        "analysis_id": null,
+        "metric_id": "recall_at_20",
+        "label": "GB-E, mean over five splits",
+        "value": 0.395775,
+        "n": 5,
+        "unit": "share of dropouts",
+        "run_ids": [
+          "t06",
+          "t07",
+          "t08",
+          "t09",
+          "t10"
+        ]
+      },
+      {
+        "descriptive_id": "mean-GB-E-auroc",
+        "analysis_id": null,
+        "metric_id": "auroc",
+        "label": "GB-E, mean over five splits",
+        "value": 0.787847,
+        "n": 5,
+        "unit": "probability",
+        "run_ids": [
+          "t06",
+          "t07",
+          "t08",
+          "t09",
+          "t10"
+        ]
+      },
+      {
+        "descriptive_id": "mean-GB-E-brier",
+        "analysis_id": null,
+        "metric_id": "brier",
+        "label": "GB-E, mean over five splits",
+        "value": 0.179397,
+        "n": 5,
+        "unit": "squared probability",
+        "run_ids": [
+          "t06",
+          "t07",
+          "t08",
+          "t09",
+          "t10"
+        ]
+      },
+      {
+        "descriptive_id": "mean-GB-ES1-recall_at_20",
+        "analysis_id": null,
+        "metric_id": "recall_at_20",
+        "label": "GB-ES1, mean over five splits",
+        "value": 0.507042,
+        "n": 5,
+        "unit": "share of dropouts",
+        "run_ids": [
+          "t11",
+          "t12",
+          "t13",
+          "t14",
+          "t15"
+        ]
+      },
+      {
+        "descriptive_id": "mean-GB-ES1-auroc",
+        "analysis_id": null,
+        "metric_id": "auroc",
+        "label": "GB-ES1, mean over five splits",
+        "value": 0.922624,
+        "n": 5,
+        "unit": "probability",
+        "run_ids": [
+          "t11",
+          "t12",
+          "t13",
+          "t14",
+          "t15"
+        ]
+      },
+      {
+        "descriptive_id": "mean-GB-ES1-brier",
+        "analysis_id": null,
+        "metric_id": "brier",
+        "label": "GB-ES1, mean over five splits",
+        "value": 0.097097,
+        "n": 5,
+        "unit": "squared probability",
+        "run_ids": [
+          "t11",
+          "t12",
+          "t13",
+          "t14",
+          "t15"
+        ]
+      },
+      {
+        "descriptive_id": "mean-GB-ES1U-recall_at_20",
+        "analysis_id": null,
+        "metric_id": "recall_at_20",
+        "label": "GB-ES1U, mean over five splits",
+        "value": 0.509155,
+        "n": 5,
+        "unit": "share of dropouts",
+        "run_ids": [
+          "t16",
+          "t17",
+          "t18",
+          "t19",
+          "t20"
+        ]
+      },
+      {
+        "descriptive_id": "mean-GB-ES1U-auroc",
+        "analysis_id": null,
+        "metric_id": "auroc",
+        "label": "GB-ES1U, mean over five splits",
+        "value": 0.937802,
+        "n": 5,
+        "unit": "probability",
+        "run_ids": [
+          "t16",
+          "t17",
+          "t18",
+          "t19",
+          "t20"
+        ]
+      },
+      {
+        "descriptive_id": "mean-GB-ES1U-brier",
+        "analysis_id": null,
+        "metric_id": "brier",
+        "label": "GB-ES1U, mean over five splits",
+        "value": 0.082436,
+        "n": 5,
+        "unit": "squared probability",
+        "run_ids": [
+          "t16",
+          "t17",
+          "t18",
+          "t19",
+          "t20"
+        ]
+      }
+    ],
+    "comparisons": [
+      {
+        "comparison_id": "A1",
+        "analysis_id": "A1",
+        "role": "primary",
+        "label": "GB-ES1 − GB-E",
+        "metric_id": "recall_at_20",
+        "target_treatment_id": "GB-ES1",
+        "control_treatment_id": "GB-E",
+        "run_ids": [
+          "t06",
+          "t07",
+          "t08",
+          "t09",
+          "t10",
+          "t11",
+          "t12",
+          "t13",
+          "t14",
+          "t15"
+        ],
+        "excluded": [],
+        "estimate": 0.111268,
+        "ci_low": 0.092098,
+        "ci_high": 0.129054,
+        "ci_level": 0.95,
+        "method": "Paired bootstrap over test students, 10,000 resamples within each split, averaged over the five splits",
+        "per_seed": [
+          0.130282,
+          0.109155,
+          0.109155,
+          0.091549,
+          0.116197
+        ],
+        "note": null
+      },
+      {
+        "comparison_id": "A2",
+        "analysis_id": "A2",
+        "role": "primary",
+        "label": "Gain below − above the median admission grade",
+        "metric_id": "recall_at_20",
+        "target_treatment_id": "GB-ES1",
+        "control_treatment_id": "GB-E",
+        "run_ids": [
+          "t06",
+          "t07",
+          "t08",
+          "t09",
+          "t10",
+          "t11",
+          "t12",
+          "t13",
+          "t14",
+          "t15"
+        ],
+        "excluded": [],
+        "estimate": -0.031105,
+        "ci_low": -0.108642,
+        "ci_high": 0.026959,
+        "ci_level": 0.95,
+        "method": "Paired bootstrap over test students, 10,000 resamples within each split, averaged over the five splits",
+        "per_seed": null,
+        "note": null
+      },
+      {
+        "comparison_id": "A2-below",
+        "analysis_id": "A2",
+        "role": "component",
+        "label": "Gain below the median admission grade",
+        "metric_id": "recall_at_20",
+        "target_treatment_id": "GB-ES1",
+        "control_treatment_id": "GB-E",
+        "run_ids": [
+          "t06",
+          "t07",
+          "t08",
+          "t09",
+          "t10",
+          "t11",
+          "t12",
+          "t13",
+          "t14",
+          "t15"
+        ],
+        "excluded": [],
+        "estimate": 0.09776,
+        "ci_low": 0.057926,
+        "ci_high": 0.128429,
+        "ci_level": 0.95,
+        "method": "Paired bootstrap over test students, 10,000 resamples within each split, averaged over the five splits",
+        "per_seed": null,
+        "note": null
+      },
+      {
+        "comparison_id": "A2-above",
+        "analysis_id": "A2",
+        "role": "component",
+        "label": "Gain above the median admission grade",
+        "metric_id": "recall_at_20",
+        "target_treatment_id": "GB-ES1",
+        "control_treatment_id": "GB-E",
+        "run_ids": [
+          "t06",
+          "t07",
+          "t08",
+          "t09",
+          "t10",
+          "t11",
+          "t12",
+          "t13",
+          "t14",
+          "t15"
+        ],
+        "excluded": [],
+        "estimate": 0.128865,
+        "ci_low": 0.090737,
+        "ci_high": 0.175919,
+        "ci_level": 0.95,
+        "method": "Paired bootstrap over test students, 10,000 resamples within each split, averaged over the five splits",
+        "per_seed": null,
+        "note": null
+      },
+      {
+        "comparison_id": "A3",
+        "analysis_id": "A3",
+        "role": "primary",
+        "label": "GB-E − LR-E",
+        "metric_id": "recall_at_20",
+        "target_treatment_id": "GB-E",
+        "control_treatment_id": "LR-E",
+        "run_ids": [
+          "t01",
+          "t02",
+          "t03",
+          "t04",
+          "t05",
+          "t06",
+          "t07",
+          "t08",
+          "t09",
+          "t10"
+        ],
+        "excluded": [],
+        "estimate": 0.004225,
+        "ci_low": -0.006509,
+        "ci_high": 0.021463,
+        "ci_level": 0.95,
+        "method": "Paired bootstrap over test students, 10,000 resamples within each split, averaged over the five splits",
+        "per_seed": [
+          -0.010563,
+          0.0,
+          0.010563,
+          0.014085,
+          0.007042
+        ],
+        "note": null
+      },
+      {
+        "comparison_id": "A1-course",
+        "analysis_id": "A1",
+        "role": "robustness",
+        "label": "A1 with a course-level bootstrap",
+        "metric_id": "recall_at_20",
+        "target_treatment_id": "GB-ES1",
+        "control_treatment_id": "GB-E",
+        "run_ids": [
+          "t06",
+          "t07",
+          "t08",
+          "t09",
+          "t10",
+          "t11",
+          "t12",
+          "t13",
+          "t14",
+          "t15"
+        ],
+        "excluded": [],
+        "estimate": 0.111268,
+        "ci_low": 0.081112,
+        "ci_high": 0.145683,
+        "ci_level": 0.95,
+        "method": "Bootstrap over courses, 10,000 resamples",
+        "per_seed": null,
+        "note": null
+      },
+      {
+        "comparison_id": "A3-course",
+        "analysis_id": "A3",
+        "role": "robustness",
+        "label": "A3 with a course-level bootstrap",
+        "metric_id": "recall_at_20",
+        "target_treatment_id": "GB-E",
+        "control_treatment_id": "LR-E",
+        "run_ids": [
+          "t01",
+          "t02",
+          "t03",
+          "t04",
+          "t05",
+          "t06",
+          "t07",
+          "t08",
+          "t09",
+          "t10"
+        ],
+        "excluded": [],
+        "estimate": 0.004225,
+        "ci_low": -0.005287,
+        "ci_high": 0.023866,
+        "ci_level": 0.95,
+        "method": "Bootstrap over courses, 10,000 resamples",
+        "per_seed": null,
+        "note": null
+      },
+      {
+        "comparison_id": "SA",
+        "analysis_id": "SA",
+        "role": "primary",
+        "label": "GB-ES1U − GB-ES1",
+        "metric_id": "recall_at_20",
+        "target_treatment_id": "GB-ES1U",
+        "control_treatment_id": "GB-ES1",
+        "run_ids": [
+          "t11",
+          "t12",
+          "t13",
+          "t14",
+          "t15",
+          "t16",
+          "t17",
+          "t18",
+          "t19",
+          "t20"
+        ],
+        "excluded": [],
+        "estimate": 0.002113,
+        "ci_low": -0.001373,
+        "ci_high": 0.007606,
+        "ci_level": 0.95,
+        "method": "Paired bootstrap over test students, 10,000 resamples within each split, averaged over the five splits",
+        "per_seed": [
+          0.003521,
+          0.007042,
+          0.003521,
+          0.0,
+          -0.003521
+        ],
+        "note": null
+      }
+    ],
+    "checks": [
+      {
+        "check_id": "independence",
+        "analysis_id": "A1",
+        "assumption": "Students are independent",
+        "status": "violated",
+        "evidence": "Students share courses and cohorts; the course-level bootstrap keeps the interval above 0 (A1-course)"
+      },
+      {
+        "check_id": "independence-A3",
+        "analysis_id": "A3",
+        "assumption": "Students are independent",
+        "status": "violated",
+        "evidence": "The course-level bootstrap still includes 0 (A3-course)"
+      },
+      {
+        "check_id": "same-split",
+        "analysis_id": "A1",
+        "assumption": "Every model sees the same split in each seed",
+        "status": "met",
+        "evidence": "One split hash per seed in every trace"
+      }
+    ],
+    "flags": [
+      {
+        "flag_id": "F-early",
+        "affected_ids": [
+          "A1",
+          "A5"
+        ],
+        "severity": "warning",
+        "rationale": "22% of flagged dropouts sat no first-semester evaluation, so some flags come after the student stopped attending"
+      }
+    ],
+    "failures": [],
+    "added_analyses": [
+      {
+        "analysis_id": "A5",
+        "analysis_class": "exploratory",
+        "hypothesis_ids": [],
+        "metric_id": "recall_at_20",
+        "estimand": "Share of the dropouts GB-ES1 flags who sat no first-semester evaluation",
+        "comparison": "None: one share",
+        "method": "Count over the five test sets",
+        "interval": null,
+        "unit_of_analysis": "student",
+        "multiplicity": null,
+        "failure_policy": "Not in the plan, so exploratory",
+        "decision": null,
+        "added_at": "2026-10-27T10:54:00Z",
+        "reason": "A flag can only be early if the student was still sitting evaluations"
+      }
+    ]
+  },
+  "artifacts": [
+    {
+      "artifact_id": "plan",
+      "kind": "protocol",
+      "uri": "plan.md",
+      "sha256": "b17aab7151c0cf8621146aad8aab7bbbce37ff499232722b0acab370b2c94620",
+      "size_bytes": 8327,
+      "media_type": "text/markdown",
+      "run_id": null,
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t01",
+      "kind": "trace",
+      "uri": "traces/t01.jsonl",
+      "sha256": "a9f5d86a55e4c4c89852b51b351ea7dce85bc8a3787c7cc7085e9e0937d665ce",
+      "size_bytes": 47832,
+      "media_type": "application/x-ndjson",
+      "run_id": "t01",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t02",
+      "kind": "trace",
+      "uri": "traces/t02.jsonl",
+      "sha256": "d95c86f6ad60b11aaa914182522c05a60c3e80d62066385f30d4e8432d49d140",
+      "size_bytes": 47819,
+      "media_type": "application/x-ndjson",
+      "run_id": "t02",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t03",
+      "kind": "trace",
+      "uri": "traces/t03.jsonl",
+      "sha256": "fbca21195d4040d315285bb34bf34ee176a46f3d57464fbc7cd1d8431a871894",
+      "size_bytes": 47830,
+      "media_type": "application/x-ndjson",
+      "run_id": "t03",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t04",
+      "kind": "trace",
+      "uri": "traces/t04.jsonl",
+      "sha256": "eb5f3cf9e73a10fae1be097040a0fe7f9084f928506d0182ab097deaa75931b9",
+      "size_bytes": 47838,
+      "media_type": "application/x-ndjson",
+      "run_id": "t04",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t05",
+      "kind": "trace",
+      "uri": "traces/t05.jsonl",
+      "sha256": "88354bf605887750f1cf7a0e80a56d120fab4d682d20a22588d008a4610f9027",
+      "size_bytes": 47811,
+      "media_type": "application/x-ndjson",
+      "run_id": "t05",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t06",
+      "kind": "trace",
+      "uri": "traces/t06.jsonl",
+      "sha256": "62c49c467d5de6157a7ee87e504af64a62ae4cab928ffeaf92e93a7c58f6ba4a",
+      "size_bytes": 47901,
+      "media_type": "application/x-ndjson",
+      "run_id": "t06",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t07",
+      "kind": "trace",
+      "uri": "traces/t07.jsonl",
+      "sha256": "d0fef159dda6b95d68d1da3052bff01c057f9e9937ae02719651512e2df7ff0d",
+      "size_bytes": 47903,
+      "media_type": "application/x-ndjson",
+      "run_id": "t07",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t08",
+      "kind": "trace",
+      "uri": "traces/t08.jsonl",
+      "sha256": "383ec9000965da15182d42a89024fa0e8fc01a723727463487de6ae60f5fdc6d",
+      "size_bytes": 47909,
+      "media_type": "application/x-ndjson",
+      "run_id": "t08",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t09",
+      "kind": "trace",
+      "uri": "traces/t09.jsonl",
+      "sha256": "741cf44a0efcc15e0ea79d1dceecdd97e5dca3b323547f3fd8ea377eeb721044",
+      "size_bytes": 47904,
+      "media_type": "application/x-ndjson",
+      "run_id": "t09",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t10",
+      "kind": "trace",
+      "uri": "traces/t10.jsonl",
+      "sha256": "9439811ceff10e22a2b0da37e41e0ec18de3c02998e1e5319fb26c171e7f2ab6",
+      "size_bytes": 47885,
+      "media_type": "application/x-ndjson",
+      "run_id": "t10",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t11",
+      "kind": "trace",
+      "uri": "traces/t11.jsonl",
+      "sha256": "7c52da9640afad256f60308dd840917c70596bb519e53fc7ddaf99d1cb18109e",
+      "size_bytes": 47912,
+      "media_type": "application/x-ndjson",
+      "run_id": "t11",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t12",
+      "kind": "trace",
+      "uri": "traces/t12.jsonl",
+      "sha256": "b0130bb1b502def528740befa0a71cdcf65ec2c40df2a074b76d2130b0e2617b",
+      "size_bytes": 47882,
+      "media_type": "application/x-ndjson",
+      "run_id": "t12",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t13",
+      "kind": "trace",
+      "uri": "traces/t13.jsonl",
+      "sha256": "c95a1f6239e3972efaeb74dc6149a8caa534b1fab14fec53770d1b7843ba2994",
+      "size_bytes": 47928,
+      "media_type": "application/x-ndjson",
+      "run_id": "t13",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t14",
+      "kind": "trace",
+      "uri": "traces/t14.jsonl",
+      "sha256": "0825a661365d4dd6d6ccfb7e11d060e9ecd087586ce96686b2a68f5cc5f7d467",
+      "size_bytes": 47898,
+      "media_type": "application/x-ndjson",
+      "run_id": "t14",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t15",
+      "kind": "trace",
+      "uri": "traces/t15.jsonl",
+      "sha256": "5b5fea373c88cc6c9ff10429e796355d7c0df238597a005cffa0aadf52b73d7b",
+      "size_bytes": 47889,
+      "media_type": "application/x-ndjson",
+      "run_id": "t15",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t16",
+      "kind": "trace",
+      "uri": "traces/t16.jsonl",
+      "sha256": "61360f0565d096a0e3916a322c10788c45ee7503b31d4645ec925f8342562227",
+      "size_bytes": 47917,
+      "media_type": "application/x-ndjson",
+      "run_id": "t16",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t17",
+      "kind": "trace",
+      "uri": "traces/t17.jsonl",
+      "sha256": "0f4072979d4521906d847ad3cf9f6c17d8660657133f5e22551ac9734b5d52c2",
+      "size_bytes": 47892,
+      "media_type": "application/x-ndjson",
+      "run_id": "t17",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t18",
+      "kind": "trace",
+      "uri": "traces/t18.jsonl",
+      "sha256": "9e1bfb1beb3e43979ad2850c29277772349aedf26ef846648a3f1138b066b1e7",
+      "size_bytes": 47892,
+      "media_type": "application/x-ndjson",
+      "run_id": "t18",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t19",
+      "kind": "trace",
+      "uri": "traces/t19.jsonl",
+      "sha256": "f42d8325a8beee29298a718d415a4677ceb2db81302dee71ebbdaaff698e2a1e",
+      "size_bytes": 47927,
+      "media_type": "application/x-ndjson",
+      "run_id": "t19",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t20",
+      "kind": "trace",
+      "uri": "traces/t20.jsonl",
+      "sha256": "380838f2cda9ebf536bde88959f6454bcce330bf8327753fe5cc29bb965c1852",
+      "size_bytes": 47908,
+      "media_type": "application/x-ndjson",
+      "run_id": "t20",
+      "deviation_id": null,
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t06-onehot",
+      "kind": "trace",
+      "uri": "traces-onehot/t06.jsonl",
+      "sha256": "3cc2c7bc9e2df48615f4114a9c98206ac206789b59b5f14e063c349b60ab6d20",
+      "size_bytes": 47909,
+      "media_type": "application/x-ndjson",
+      "run_id": null,
+      "deviation_id": "D1",
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t07-onehot",
+      "kind": "trace",
+      "uri": "traces-onehot/t07.jsonl",
+      "sha256": "a2ce25a3beecac59e3e774307ca7fe475791f29c6f04a0bbfa64bffc077bdded",
+      "size_bytes": 47891,
+      "media_type": "application/x-ndjson",
+      "run_id": null,
+      "deviation_id": "D1",
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t08-onehot",
+      "kind": "trace",
+      "uri": "traces-onehot/t08.jsonl",
+      "sha256": "c834bacb0a2fd76f2b061a6566b24b2e317031a74575814d096d20cb484fa025",
+      "size_bytes": 47887,
+      "media_type": "application/x-ndjson",
+      "run_id": null,
+      "deviation_id": "D1",
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t09-onehot",
+      "kind": "trace",
+      "uri": "traces-onehot/t09.jsonl",
+      "sha256": "e834ec72f6579e176ccf7d64623485849fc4a8ca522190fb80410830034dfe68",
+      "size_bytes": 47904,
+      "media_type": "application/x-ndjson",
+      "run_id": null,
+      "deviation_id": "D1",
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t10-onehot",
+      "kind": "trace",
+      "uri": "traces-onehot/t10.jsonl",
+      "sha256": "92b976211428f128c9bb483287320592a2ead5ca76844cefa81720d5230915db",
+      "size_bytes": 47892,
+      "media_type": "application/x-ndjson",
+      "run_id": null,
+      "deviation_id": "D1",
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t11-onehot",
+      "kind": "trace",
+      "uri": "traces-onehot/t11.jsonl",
+      "sha256": "31f0ecb4a5195628067c692f868677d94ee00f6d90459dc275eb50f12b68216c",
+      "size_bytes": 47913,
+      "media_type": "application/x-ndjson",
+      "run_id": null,
+      "deviation_id": "D1",
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t12-onehot",
+      "kind": "trace",
+      "uri": "traces-onehot/t12.jsonl",
+      "sha256": "7243c8843cbd703ff4e544f0e0538dfcc1e3b5cfc36066095bb569c019d697b3",
+      "size_bytes": 47885,
+      "media_type": "application/x-ndjson",
+      "run_id": null,
+      "deviation_id": "D1",
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t13-onehot",
+      "kind": "trace",
+      "uri": "traces-onehot/t13.jsonl",
+      "sha256": "11a0308ab1c5c790cdb3fc2de5a36ee8aba466d1db0bb5ab93a92bfac18c588d",
+      "size_bytes": 47902,
+      "media_type": "application/x-ndjson",
+      "run_id": null,
+      "deviation_id": "D1",
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t14-onehot",
+      "kind": "trace",
+      "uri": "traces-onehot/t14.jsonl",
+      "sha256": "9745f50c234bd3721989aff1713e625321df4f281075328f724debb59d808905",
+      "size_bytes": 47930,
+      "media_type": "application/x-ndjson",
+      "run_id": null,
+      "deviation_id": "D1",
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t15-onehot",
+      "kind": "trace",
+      "uri": "traces-onehot/t15.jsonl",
+      "sha256": "f7bc9fe02da0cf9fc3826a5b7e83d1da3c0a793d10c43b15bfbf43aeef0c9af9",
+      "size_bytes": 47895,
+      "media_type": "application/x-ndjson",
+      "run_id": null,
+      "deviation_id": "D1",
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t16-onehot",
+      "kind": "trace",
+      "uri": "traces-onehot/t16.jsonl",
+      "sha256": "3a1f0e102869d34dc9e14013f0fac974ec2698b94d0c1eb799996a3c0d7358bd",
+      "size_bytes": 47899,
+      "media_type": "application/x-ndjson",
+      "run_id": null,
+      "deviation_id": "D1",
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t17-onehot",
+      "kind": "trace",
+      "uri": "traces-onehot/t17.jsonl",
+      "sha256": "2c6df2f840e97f5d72cf470cb83562ec383c9a21d5abd70971d866400afcbe73",
+      "size_bytes": 47891,
+      "media_type": "application/x-ndjson",
+      "run_id": null,
+      "deviation_id": "D1",
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t18-onehot",
+      "kind": "trace",
+      "uri": "traces-onehot/t18.jsonl",
+      "sha256": "b92d78da5da0c9f7c936b9b871ff48cbbb49d72410f00ff45608bb60aeaaba3b",
+      "size_bytes": 47892,
+      "media_type": "application/x-ndjson",
+      "run_id": null,
+      "deviation_id": "D1",
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t19-onehot",
+      "kind": "trace",
+      "uri": "traces-onehot/t19.jsonl",
+      "sha256": "5d062929a4343ce130ca391c01ee0a6e1946a40cf3e11bf74f0c5604629c3be7",
+      "size_bytes": 47903,
+      "media_type": "application/x-ndjson",
+      "run_id": null,
+      "deviation_id": "D1",
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    },
+    {
+      "artifact_id": "trace-t20-onehot",
+      "kind": "trace",
+      "uri": "traces-onehot/t20.jsonl",
+      "sha256": "18367c6d8ab43a0ed80221f04960d82f5ceba0da0a276f8d618832263da67173",
+      "size_bytes": 47896,
+      "media_type": "application/x-ndjson",
+      "run_id": null,
+      "deviation_id": "D1",
+      "access": "open",
+      "included": true,
+      "withheld_reason": null,
+      "checksum_verified": true
+    }
+  ],
+  "figures": [
+    {
+      "figure_id": "fig1",
+      "title": "Recall at 20% flagged by model",
+      "chart": "scatter",
+      "x": {
+        "field": "model",
+        "label": "Model",
+        "unit": null
+      },
+      "y": {
+        "field": "recall_at_20",
+        "label": "Recall at 20% flagged",
+        "unit": "share of dropouts"
+      },
+      "group": "seed",
+      "rows": [
+        {
+          "run_id": "t01",
+          "model": "LR-E",
+          "seed": 1,
+          "recall_at_20": 0.3873
+        },
+        {
+          "run_id": "t02",
+          "model": "LR-E",
+          "seed": 2,
+          "recall_at_20": 0.3944
+        },
+        {
+          "run_id": "t03",
+          "model": "LR-E",
+          "seed": 3,
+          "recall_at_20": 0.3908
+        },
+        {
+          "run_id": "t04",
+          "model": "LR-E",
+          "seed": 4,
+          "recall_at_20": 0.3979
+        },
+        {
+          "run_id": "t05",
+          "model": "LR-E",
+          "seed": 5,
+          "recall_at_20": 0.3873
+        },
+        {
+          "run_id": "t06",
+          "model": "GB-E",
+          "seed": 1,
+          "recall_at_20": 0.3768
+        },
+        {
+          "run_id": "t07",
+          "model": "GB-E",
+          "seed": 2,
+          "recall_at_20": 0.3944
+        },
+        {
+          "run_id": "t08",
+          "model": "GB-E",
+          "seed": 3,
+          "recall_at_20": 0.4014
+        },
+        {
+          "run_id": "t09",
+          "model": "GB-E",
+          "seed": 4,
+          "recall_at_20": 0.412
+        },
+        {
+          "run_id": "t10",
+          "model": "GB-E",
+          "seed": 5,
+          "recall_at_20": 0.3944
+        },
+        {
+          "run_id": "t11",
+          "model": "GB-ES1",
+          "seed": 1,
+          "recall_at_20": 0.507
+        },
+        {
+          "run_id": "t12",
+          "model": "GB-ES1",
+          "seed": 2,
+          "recall_at_20": 0.5035
+        },
+        {
+          "run_id": "t13",
+          "model": "GB-ES1",
+          "seed": 3,
+          "recall_at_20": 0.5106
+        },
+        {
+          "run_id": "t14",
+          "model": "GB-ES1",
+          "seed": 4,
+          "recall_at_20": 0.5035
+        },
+        {
+          "run_id": "t15",
+          "model": "GB-ES1",
+          "seed": 5,
+          "recall_at_20": 0.5106
+        }
+      ],
+      "source_ids": [
+        "t01.recall_at_20",
+        "t02.recall_at_20",
+        "t03.recall_at_20",
+        "t04.recall_at_20",
+        "t05.recall_at_20",
+        "t06.recall_at_20",
+        "t07.recall_at_20",
+        "t08.recall_at_20",
+        "t09.recall_at_20",
+        "t10.recall_at_20",
+        "t11.recall_at_20",
+        "t12.recall_at_20",
+        "t13.recall_at_20",
+        "t14.recall_at_20",
+        "t15.recall_at_20"
+      ]
+    },
+    {
+      "figure_id": "fig2",
+      "title": "The three planned gains with 95% intervals",
+      "chart": "interval",
+      "x": {
+        "field": "estimate",
+        "label": "Gain in recall at 20% flagged",
+        "unit": "share of dropouts"
+      },
+      "y": {
+        "field": "label",
+        "label": "Comparison",
+        "unit": null
+      },
+      "group": null,
+      "rows": [
+        {
+          "comparison_id": "A1",
+          "label": "GB-ES1 − GB-E",
+          "estimate": 0.111268,
+          "ci_low": 0.092098,
+          "ci_high": 0.129054
+        },
+        {
+          "comparison_id": "A2",
+          "label": "Gain below − above the median admission grade",
+          "estimate": -0.031105,
+          "ci_low": -0.108642,
+          "ci_high": 0.026959
+        },
+        {
+          "comparison_id": "A3",
+          "label": "GB-E − LR-E",
+          "estimate": 0.004225,
+          "ci_low": -0.006509,
+          "ci_high": 0.021463
+        }
+      ],
+      "source_ids": [
+        "A1",
+        "A2",
+        "A3"
+      ]
+    },
+    {
+      "figure_id": "fig3",
+      "title": "Recall at 20% flagged by course, exploratory",
+      "chart": "bar",
+      "x": {
+        "field": "course",
+        "label": "Course",
+        "unit": null
+      },
+      "y": {
+        "field": "recall_at_20",
+        "label": "Recall at 20% flagged",
+        "unit": "share of dropouts"
+      },
+      "group": null,
+      "rows": [
+        {
+          "course": "171",
+          "recall_at_20": 0.0,
+          "test_students": 34
+        },
+        {
+          "course": "8014",
+          "recall_at_20": 0.578019,
+          "test_students": 39
+        },
+        {
+          "course": "9070",
+          "recall_at_20": 0.328283,
+          "test_students": 37
+        },
+        {
+          "course": "9085",
+          "recall_at_20": 0.414348,
+          "test_students": 52
+        },
+        {
+          "course": "9147",
+          "recall_at_20": 0.611642,
+          "test_students": 53
+        },
+        {
+          "course": "9238",
+          "recall_at_20": 0.486667,
+          "test_students": 60
+        },
+        {
+          "course": "9254",
+          "recall_at_20": 0.616914,
+          "test_students": 43
+        },
+        {
+          "course": "9500",
+          "recall_at_20": 0.51673,
+          "test_students": 134
+        },
+        {
+          "course": "9670",
+          "recall_at_20": 0.518182,
+          "test_students": 44
+        },
+        {
+          "course": "9773",
+          "recall_at_20": 0.422635,
+          "test_students": 58
+        },
+        {
+          "course": "9991",
+          "recall_at_20": 0.68963,
+          "test_students": 41
+        }
+      ],
+      "source_ids": [
+        "A4-171",
+        "A4-8014",
+        "A4-9070",
+        "A4-9085",
+        "A4-9147",
+        "A4-9238",
+        "A4-9254",
+        "A4-9500",
+        "A4-9670",
+        "A4-9773",
+        "A4-9991"
+      ]
+    }
+  ],
+  "provenance": {
+    "data": [
+      {
+        "data_id": "UCI-697",
+        "name": "Predict Students' Dropout and Academic Success",
+        "version": "UCI record 697, downloaded 27 Oct 2026",
+        "uri": "data/data.csv",
+        "sha256": "3ef126de5cefff26eb11fbb4237f1a1401cb64b488e2f1d598c23cedeb4c45ae",
+        "license": "CC BY 4.0",
+        "citation": "Realinho et al., 2022",
+        "personal_data": true,
+        "rows": 4424,
+        "columns": 37,
+        "classes": {
+          "Graduate": 2209,
+          "Dropout": 1421,
+          "Enrolled": 794
+        },
+        "facts": {
+          "impossible_rows": 0,
+          "analysed": 3630,
+          "dropouts": 1421,
+          "dropout_rate": 0.39146,
+          "courses": 17
+        }
+      }
+    ],
+    "code": [
+      {
+        "code_id": "run_all",
+        "entrypoint": "run_all.py",
+        "command": "python run_all.py data/data.csv",
+        "sha256": "a37d93bca80431b8ef5964765b9bfd2f22282a5506917f32f96515f761cab563"
+      }
+    ],
+    "environments": [
+      {
+        "environment_id": "laptop",
+        "runtime": "Python 3.13",
+        "lockfile": "env.lock",
+        "lockfile_sha256": "c3efcae536ce5921ad85fd4ea2f0b06a9e49ce2832dffb119f165c5a635c77ad",
+        "packages": 11,
+        "hardware": "One laptop CPU, no GPU",
+        "os": null
+      }
+    ]
+  },
+  "quality": {
+    "gates": [
+      {
+        "gate_id": "QG01",
+        "name": "Objective and metric",
+        "status": "passed",
+        "evidence_refs": [
+          "recall_at_20"
+        ],
+        "rationale": null,
+        "reviewer": null,
+        "decided_at": null
+      },
+      {
+        "gate_id": "QG02",
+        "name": "Data and environment provenance",
+        "status": "passed",
+        "evidence_refs": [
+          "UCI-697",
+          "laptop"
+        ],
+        "rationale": null,
+        "reviewer": null,
+        "decided_at": null
+      },
+      {
+        "gate_id": "QG03",
+        "name": "Experimental design",
+        "status": "passed",
+        "evidence_refs": [
+          "MX-25CD"
+        ],
+        "rationale": null,
+        "reviewer": null,
+        "decided_at": null
+      },
+      {
+        "gate_id": "QG04",
+        "name": "Leakage and independence",
+        "status": "passed",
+        "evidence_refs": [
+          "independence",
+          "SA"
+        ],
+        "rationale": "The undated columns are kept out of the primary models; the course-level bootstrap is reported",
+        "reviewer": null,
+        "decided_at": null
+      },
+      {
+        "gate_id": "QG05",
+        "name": "Implementation validity",
+        "status": "passed",
+        "evidence_refs": [
+          "D1"
+        ],
+        "rationale": "D1 declared and checked; verdicts unchanged",
+        "reviewer": null,
+        "decided_at": null
+      },
+      {
+        "gate_id": "QG06",
+        "name": "Comparative fairness",
+        "status": "passed",
+        "evidence_refs": [
+          "same-split"
+        ],
+        "rationale": null,
+        "reviewer": null,
+        "decided_at": null
+      },
+      {
+        "gate_id": "QG07",
+        "name": "Inference and robustness",
+        "status": "passed",
+        "evidence_refs": [
+          "A1-course",
+          "A3-course"
+        ],
+        "rationale": null,
+        "reviewer": null,
+        "decided_at": null
+      },
+      {
+        "gate_id": "QG08",
+        "name": "Provenance and reproducibility",
+        "status": "passed",
+        "evidence_refs": [
+          "run_all",
+          "laptop"
+        ],
+        "rationale": null,
+        "reviewer": null,
+        "decided_at": null
+      },
+      {
+        "gate_id": "QG09",
+        "name": "Evidence completeness",
+        "status": "passed",
+        "evidence_refs": [
+          "H3",
+          "H5",
+          "H6"
+        ],
+        "rationale": "The three secondary hypotheses are deferred in the plan, not missing",
+        "reviewer": null,
+        "decided_at": null
+      },
+      {
+        "gate_id": "QG10",
+        "name": "Package and handoff",
+        "status": "passed",
+        "evidence_refs": [
+          "plan"
+        ],
+        "rationale": null,
+        "reviewer": null,
+        "decided_at": null
+      }
+    ],
+    "assurance": {
+      "target": "E3",
+      "achieved": "E3",
+      "unmet": [],
+      "conditions": [
+        "One institution; no external dataset",
+        "D1 declared, verdicts unchanged"
+      ]
+    },
+    "validation": {
+      "missing_items": [],
+      "checksum_failures": [],
+      "warnings": []
+    }
+  }
+}

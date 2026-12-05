@@ -110,12 +110,16 @@ class MirrorSync:
                 continue  # replaced or removed while listing; the next sync sends it
         return files
 
-    async def sync(self, run_id: str) -> int:
+    async def sync(self, run_id: str, *, record_last: bool = False) -> int:
         """Send the files that changed since the last sync; returns how many were sent."""
         async with self._lock(run_id):
             sent = self._sent.setdefault(run_id, {})
             count = 0
-            for path, data in self._local_files(run_id).items():
+            files = self._local_files(run_id)
+            if record_last and "run.json" in files:
+                record = files.pop("run.json")
+                files["run.json"] = record
+            for path, data in files.items():
                 digest = _digest(data)
                 if sent.get(path) == digest:
                     continue

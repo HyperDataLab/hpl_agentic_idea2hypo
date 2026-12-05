@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "kind": "external_results",
+  "hypothesis_id": "H1",
+  "metric": "top-1 test accuracy",
+  "unit": "percentage points",
+  "arms": {"baseline": "FedAvg", "treatment": "FedProx (mu = 0.01)"},
+  "design": "paired",
+  "method_description": "Train both arms on matching federated data splits. Report the difference in accuracy and its published paired confidence interval.",
+  "data_origin": "public_dataset",
+  "dataset_description": "CIFAR-10 with a Dirichlet(0.3) label split across 20 clients and the standard held-out test set.",
+  "summary": {"estimate": 1.1, "ci_low": 0.4, "ci_high": 1.8, "ci_level": 0.95, "n": 10}
+}

@@ -62,17 +62,24 @@ def paired_differences(values: dict[str, list[Any]]) -> list[float]:
     return list(differences_by_seed(values).values())
 
 
-def bootstrap_ci(diffs: list[float], *, seed: int = 0) -> tuple[float, float]:
+def bootstrap_ci(
+    diffs: list[float], *, seed: int = 0, level: float = CI_LEVEL
+) -> tuple[float, float]:
     """Percentile bootstrap interval of the mean difference (fixed RNG, reproducible)."""
     rng = random.Random(seed)
     n = len(diffs)
     means = sorted(
         sum(diffs[rng.randrange(n)] for _ in range(n)) / n for _ in range(BOOTSTRAP_RESAMPLES)
     )
-    alpha = (1 - CI_LEVEL) / 2
-    low = means[int(math.floor(alpha * BOOTSTRAP_RESAMPLES))]
-    top = int(math.ceil((1 - alpha) * BOOTSTRAP_RESAMPLES)) - 1
-    high = means[min(BOOTSTRAP_RESAMPLES - 1, top)]
+    return percentile_interval(means, level=level)
+
+
+def percentile_interval(means: list[float], *, level: float = CI_LEVEL) -> tuple[float, float]:
+    """Use the same percentile indices for both bootstrap designs."""
+    alpha = (1 - level) / 2
+    low = means[int(math.floor(alpha * len(means)))]
+    top = int(math.ceil((1 - alpha) * len(means))) - 1
+    high = means[min(len(means) - 1, top)]
     return low, high
 
 
@@ -161,7 +168,38 @@ def analyse(
             verdict_rule="seed 0 gave a different value when run twice: the experiment is not "
             "reproducible",
         )
+    elif degenerate := degenerate_rule(base, treat, diffs):
+        result.update(verdict=INCONCLUSIVE, verdict_rule=degenerate)
     else:
         label, rule = verdict(low, high, plan["zone"])
         result.update(verdict=label, verdict_rule=rule)
     return result
+
+
+DEGENERATE = "degenerate experiment"
+
+
+def degenerate_rule(base: list[float], treat: list[float], diffs: list[float]) -> str | None:
+    """A metric that never varies, or a treatment that changed nothing on any seed, gives a point
+    interval: a verdict would rest on no variation at all. A constant non-zero shift between arms
+    whose values do vary is a real, if noiseless, effect and keeps its verdict."""
+
+    def same(x: float, y: float) -> bool:
+        return math.isclose(x, y, rel_tol=1e-12, abs_tol=1e-12)
+
+    def constant(xs: list[float]) -> bool:
+        return bool(xs) and all(same(x, xs[0]) for x in xs)
+
+    if constant(base) and constant(treat):
+        if same(base[0], treat[0]):
+            return (
+                f"{DEGENERATE}: both arms gave the same constant value on every seed "
+                "(metric never varied)"
+            )
+        return f"{DEGENERATE}: each arm gave one constant value on every seed (metric never varied)"
+    if diffs and all(same(d, 0.0) for d in diffs):
+        return (
+            f"{DEGENERATE}: the treatment gave exactly the baseline value on every seed "
+            "(the treatment changed nothing)"
+        )
+    return None
