@@ -1,7 +1,9 @@
 import { Container, getContainer } from '@cloudflare/containers';
+import { WorkerEntrypoint } from 'cloudflare:workers';
 import { createRemoteJWKSet } from 'jose';
 import { handle, type Bucket, type Fetch } from './app';
 import { SECURETOKEN_JWKS, verifyFirebaseToken } from './auth';
+import { sharedLlmSettings, type LlmSettings } from './sharedLlm';
 import { Store, type Database } from './store';
 
 export { RunObject } from './runDo';
@@ -78,6 +80,17 @@ export class SandboxContainer extends Container<Env> {
   enableInternet = false;
 }
 
+/**
+ * RPC for writer-worker (its service binding SHARED_LLM, entrypoint "SharedLlm"): the lab's shared model with its
+ * key, when stored and enabled, else null. Only Workers of this account bound to it can call it; no HTTP route
+ * returns the key.
+ */
+export class SharedLlm extends WorkerEntrypoint<Env> {
+  async resolve(): Promise<LlmSettings | null> {
+    return sharedLlmSettings(new Store(this.env.DB));
+  }
+}
+
 const jwks = createRemoteJWKSet(new URL(SECURETOKEN_JWKS));
 function engineFetch(env: Env): Fetch {
   if (env.ENGINE_URL) {
@@ -113,6 +126,7 @@ export default {
         newId: () => `run-${crypto.randomUUID()}`,
         newProjectId: () => `prj-${crypto.randomUUID()}`,
         wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+        fetch: (input, init) => fetch(input, init),
         narration: {
           fetch: (input, init) => fetch(input, init),
           elevenLabsKey: env.ELEVENLABS_API_KEY,
