@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import hashlib
 import logging
 import os
 import re
@@ -27,6 +28,7 @@ from idea2hypothesis.api.platform_events import (
 )
 from idea2hypothesis.api.schemas import (
     ExperimentCreateRequest,
+    ExternalResultsRequest,
     GateAnswerRequest,
     LlmSettingsBody,
     RunCreateRequest,
@@ -38,6 +40,7 @@ from idea2hypothesis.api.webhooks import (
     validate_callback_url,
 )
 from idea2hypothesis.config import Config, LLMConfig
+from idea2hypothesis.experiment import external
 from idea2hypothesis.experiment import runner as experiment
 from idea2hypothesis.experiment.sandbox import SandboxPort, build_sandbox
 from idea2hypothesis.literature.corpus import GatewayCorpora
@@ -370,8 +373,9 @@ class RunService:
 
     async def wait_idle(self) -> None:
         """Wait for background run tasks and webhook deliveries (tests and shutdown)."""
-        while self._tasks:
-            await asyncio.gather(*list(self._tasks), return_exceptions=True)
+        # A completed task can still be in the set until its done callback gets a turn.
+        while pending := [task for task in self._tasks if not task.done()]:
+            await asyncio.gather(*pending, return_exceptions=True)
         await self.deliveries.wait_idle()
         if self.mirror is not None:
             await self.mirror.wait_idle()
@@ -675,6 +679,107 @@ class RunService:
             runner = experiment.ExperimentRunner(services, self._sandbox_factory)
             self.spawn(runner.start(run_id))
         return self.state(run_id), True
+
+    async def create_external_run(
+        self, req: ExternalResultsRequest, *, hypothesis_offset: int = 0
+    ) -> tuple[dict[str, Any], bool]:
+        """Validate and record a complete uploaded experiment without provisioning services."""
+        # Derive the id so an idempotent retry can find its mirror after a container restart.
+        digest = hashlib.sha256(req.platform_run_id.encode()).hexdigest()
+        run_id = f"i2h-ext-{digest[:32]}"
+        async with self._create_lock:
+            existing = self.store.find_by_platform(req.platform_run_id)
+            if existing:
+                return await self._complete_external(existing), False
+            if await self._restore_external(run_id):
+                self.store.claim_platform_id(req.platform_run_id, run_id)
+                return await self._complete_external(run_id), False
+        try:
+            events_url = validate_callback_url(req.callback_url, self.config.api)
+        except CallbackRejected as exc:
+            raise external.InvalidUpload([{"field": "callback_url", "message": str(exc)}]) from exc
+        upload = external.validate_upload(req.upload, hypothesis=req.hypothesis, files=req.files)
+        outcome = await asyncio.to_thread(external.analyse, upload)
+        if upload.hypothesis.get("evidence_refs") and self.mirror is not None:
+            # As with sandbox runs, the pack retains bare ids if the parent's cards are unavailable.
+            with contextlib.suppress(ServiceError):
+                await self.locate(req.parent_engine_run_id)
+        async with self._create_lock:
+            run_id = self.store.claim_platform_id(req.platform_run_id, run_id)
+            if self.store.exists(run_id):
+                return await self._complete_external(run_id), False
+            hypothesis_id = upload.hypothesis.get("id") or self._external_hypothesis_id(
+                req.parent_run_id, hypothesis_offset
+            )
+            hypothesis = {**upload.hypothesis, "id": hypothesis_id}
+            record = {
+                "kind": external.KIND,
+                "status": RunStatus.COMPLETED.value,
+                "review_mode": "light",
+                "attempt": 1,
+                "topic": hypothesis["statement"][:1000],
+                "domains": [],
+                "platform_run_id": req.platform_run_id,
+                "parent_run_id": req.parent_run_id,
+                "parent_engine_run_id": req.parent_engine_run_id,
+                "hypothesis_id": hypothesis_id,
+                "hypothesis": hypothesis,
+                "verdict": outcome.verdict,
+                "usage": UsageMeter().snapshot(),
+            }
+            experiment.write_external_artifacts(self.store, run_id, record, upload, outcome)
+            self.deliveries.write_meta(
+                run_id,
+                {
+                    "platform_run_id": req.platform_run_id,
+                    "callback_url": req.callback_url,
+                    "events_url": events_url,
+                    "created_at": utc_now(),
+                },
+            )
+            self.store.create(
+                run_id,
+                record,
+                config_snapshot={
+                    **self.config.snapshot(),
+                    "run": {"kind": external.KIND, "review_mode": "light"},
+                },
+                prompts_snapshot={},
+            )
+        return await self._complete_external(run_id), True
+
+    async def _restore_external(self, run_id: str) -> bool:
+        if self.mirror is None:
+            return False
+        try:
+            return await self.mirror.restore(run_id)
+        except (httpx.HTTPError, OSError) as exc:
+            raise ServiceError(503, {"code": "MIRROR_UNAVAILABLE"}) from exc
+
+    async def _complete_external(self, run_id: str) -> dict[str, Any]:
+        record = self.record(run_id)
+        if record.get("kind") != external.KIND:
+            return self.state(run_id)
+        experiment.record_external_events(self.store, run_id, record)
+        state = self.state(run_id)
+        self.deliveries.notify(run_id)
+        if self.mirror is not None:
+            try:
+                await self.mirror.sync(run_id, record_last=True)
+            except (httpx.HTTPError, OSError) as exc:
+                raise ServiceError(503, {"code": "MIRROR_UNAVAILABLE"}) from exc
+        return state
+
+    def _external_hypothesis_id(self, parent_run_id: str, offset: int) -> str:
+        """Allocate an id under the creation lock, including uploads still reaching D1."""
+        latest = offset
+        for run_id in self.store.list_run_ids():
+            record = self.record(run_id)
+            if record.get("kind") == external.KIND and record.get("parent_run_id") == parent_run_id:
+                identifier = record.get("hypothesis_id", "")
+                if re.fullmatch(r"E[0-9]+", identifier):
+                    latest = max(latest, int(identifier[1:]))
+        return f"E{latest + 1}"
 
     async def _answer_experiment_gate(
         self, run_id: str, gate_id: str, body: GateAnswerRequest

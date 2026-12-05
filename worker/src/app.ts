@@ -268,7 +268,8 @@ async function launch(
   who: Identity,
   path: string,
   fields: Record<string, unknown>,
-): Promise<{ runId: string; status: string } | Response> {
+  engineHeaders: Record<string, string> = {},
+): Promise<{ runId: string; engineRunId: string; status: string } | Response> {
   const runId = deps.newId();
   const stub = deps.run(runId);
   await stub('/init', {
@@ -277,7 +278,7 @@ async function launch(
   });
   const response = await deps.engine(path, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Service-Key': deps.engineKey },
+    headers: { 'Content-Type': 'application/json', 'X-Service-Key': deps.engineKey, ...engineHeaders },
     body: JSON.stringify({ platform_run_id: runId, callback_url: `${deps.internalBase}/runs/${runId}`, ...fields }),
   });
   if (!response.ok) {
@@ -285,11 +286,11 @@ async function launch(
       method: 'PATCH',
       body: JSON.stringify({ status: 'failed', message: `start refused (${response.status})` }),
     });
-    return relay(response);
+    return path === '/external-results' && response.status === 422 ? response : relay(response);
   }
   const started = (await response.json()) as { popper_run_id: string; status: string };
   await stub('/meta', { method: 'PATCH', body: JSON.stringify({ engineRunId: started.popper_run_id }) });
-  return { runId, status: started.status };
+  return { runId, engineRunId: started.popper_run_id, status: started.status };
 }
 
 async function startRun(deps: Deps, projectId: string, who: Identity, request: Request) {
@@ -331,6 +332,15 @@ async function findHypothesis(deps: Deps, engineRunId: string, id: string): Prom
   return found;
 }
 
+async function experimentParent(deps: Deps, parent: RunMeta) {
+  const record = await deps.store.getRun(parent.runId);
+  if (record && record.kind !== 'research')
+    throw new HttpError(409, 'not_a_research_run', 'an experiment starts from a stage-1 run');
+  if (parent.status !== 'completed' || !parent.engineRunId)
+    throw new HttpError(409, 'run_not_completed', 'the run has not completed');
+  return { record, engineRunId: parent.engineRunId };
+}
+
 /**
  * Stage 2 (docs/stage2-experiments.md): a new run of kind `experiment` that tests one hypothesis of the
  * completed stage-1 run `parent`. Everything is checked before the new run exists, so a refusal leaves
@@ -340,16 +350,12 @@ async function startExperiment(deps: Deps, projectId: string, who: Identity, par
   const body = await readJson(request);
   const hypothesisId = text(body.hypothesis_id, 'hypothesis_id', 80, true) as string;
   if (!HYPOTHESIS_ID.test(hypothesisId)) bad('hypothesis_id is not a hypothesis id');
-  const record = await deps.store.getRun(parent.runId);
-  if (record && record.kind !== 'research')
-    throw new HttpError(409, 'not_a_research_run', 'an experiment starts from a stage-1 run');
-  if (parent.status !== 'completed' || !parent.engineRunId)
-    throw new HttpError(409, 'run_not_completed', 'the run has not completed');
-  const hypothesis = await findHypothesis(deps, parent.engineRunId, hypothesisId);
+  const { record, engineRunId } = await experimentParent(deps, parent);
+  const hypothesis = await findHypothesis(deps, engineRunId, hypothesisId);
   const llm = await resolveLlm(deps.store, body.llm);
   const started = await launch(deps, projectId, who, '/experiments', {
     parent_run_id: parent.runId,
-    parent_engine_run_id: parent.engineRunId,
+    parent_engine_run_id: engineRunId,
     hypothesis,
     topic: record?.topic ?? '',
     ...(llm !== undefined ? { llm } : {}),
@@ -371,7 +377,158 @@ async function startExperiment(deps: Deps, projectId: string, who: Identity, par
   return json(201, { run_id: started.runId, status: started.status });
 }
 
+const EXTERNAL_BODY_LIMIT = 8 * 1024 * 1024;
+
+async function boundedUpload(request: Request): Promise<ArrayBuffer> {
+  const tooLarge = () => new HttpError(413, 'upload_too_large', 'the upload exceeds 8 MB');
+  if (Number(request.headers.get('content-length')) > EXTERNAL_BODY_LIMIT) throw tooLarge();
+  const reader = request.body?.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  if (reader) {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > EXTERNAL_BODY_LIMIT) {
+        await reader.cancel().catch(() => undefined);
+        throw tooLarge();
+      }
+      chunks.push(value);
+    }
+  }
+  const data = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    data.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return data.buffer;
+}
+
+function encodeBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunks = [];
+  for (let i = 0; i < bytes.length; i += 0x8000)
+    chunks.push(String.fromCharCode(...bytes.subarray(i, i + 0x8000)));
+  return btoa(chunks.join(''));
+}
+
+async function parseExternalUpload(request: Request) {
+  const errors: { field: string; message: string }[] = [];
+  const add = (field: string, message: string) => errors.push({ field, message });
+  const parse = (value: string, field: string): unknown => {
+    try {
+      return JSON.parse(value);
+    } catch {
+      add(field, 'must be valid JSON');
+    }
+  };
+  const decodeJson = (buffer: ArrayBuffer, field: string): unknown => {
+    try {
+      return parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(buffer), field);
+    } catch {
+      add(field, 'must contain UTF-8 JSON');
+    }
+  };
+  const data = await boundedUpload(request);
+  const type = request.headers.get('content-type') ?? '';
+  const mime = type.split(';', 1)[0]?.trim().toLowerCase();
+  const files: Record<string, unknown> = {};
+  let upload: unknown;
+  if (mime === 'application/json') {
+    upload = decodeJson(data, 'upload');
+  } else if (mime === 'multipart/form-data') {
+    const form = await new Response(data, { headers: { 'Content-Type': type } }).formData().catch(() => null);
+    if (!form) {
+      add('upload', 'must be valid multipart form data');
+    } else {
+      for (const key of new Set(form.keys()))
+        if (!['upload', 'values', 'figures', 'captions'].includes(key)) add(key, 'unknown part');
+      for (const key of ['upload', 'values', 'captions'])
+        if (form.getAll(key).length > 1) add(key, 'must appear at most once');
+      const part = form.get('upload');
+      if (part === null) add('upload', 'is required');
+      else upload = typeof part === 'string' ? parse(part, 'upload') : decodeJson(await part.arrayBuffer(), 'upload');
+      const values = form.get('values');
+      if (typeof values === 'string') add('files.csv', 'must be a CSV file');
+      else if (values) {
+        try {
+          // Keep the BOM and original line endings for the engine's digest.
+          files.csv = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await values.arrayBuffer());
+        } catch {
+          add('files.csv', 'must contain UTF-8 CSV text');
+        }
+      }
+      const figures = form.getAll('figures');
+      const captionPart = form.get('captions');
+      const captions = captionPart === null ? [] : typeof captionPart === 'string'
+        ? parse(captionPart, 'captions') : decodeJson(await captionPart.arrayBuffer(), 'captions');
+      if (!Array.isArray(captions) || captions.length !== figures.length)
+        add('captions', 'provide one caption per figure');
+      files.figures = await Promise.all(figures.map(async (file, i) => {
+        if (typeof file === 'string') {
+          add(`files.figures[${i}]`, 'must be a file');
+          return null;
+        }
+        return { name: file.name, content_type: file.type, base64: encodeBase64(await file.arrayBuffer()),
+          caption: Array.isArray(captions) ? captions[i] : undefined };
+      }));
+    }
+  } else {
+    throw new HttpError(415, 'unsupported_media_type', 'use application/json or multipart/form-data');
+  }
+  if (errors.length) return json(422, { error: 'invalid_upload', errors });
+  return { upload, files };
+}
+
+async function startExternalResults(deps: Deps, projectId: string, who: Identity, parent: RunMeta, request: Request) {
+  const { record, engineRunId } = await experimentParent(deps, parent);
+  const parsed = await parseExternalUpload(request);
+  if (parsed instanceof Response) return parsed;
+  const upload = isObject(parsed.upload) ? parsed.upload : {};
+  const id = upload.hypothesis_id;
+  const hypothesis = typeof id === 'string' && HYPOTHESIS_ID.test(id) && !('hypothesis' in upload)
+    ? await findHypothesis(deps, engineRunId, id) : null;
+  const offset = await deps.store.externalHypothesisOffset(projectId, parent.runId);
+  const started = await launch(deps, projectId, who, '/external-results', {
+    parent_run_id: parent.runId,
+    parent_engine_run_id: engineRunId,
+    hypothesis,
+    ...parsed,
+  }, { 'X-External-Hypothesis-Offset': String(offset) });
+  if (started instanceof Response) return started;
+
+  // The engine waits for the mirror, so the writer and the response use the same result.
+  const object = await deps.bucket.get(`i2h/runs/${started.engineRunId}/stage-12/result.json`);
+  const result: unknown = object ? await object.text().then(JSON.parse).catch(() => null) : null;
+  if (started.status !== 'completed' || !isObject(result) || typeof result.hypothesis_id !== 'string'
+      || typeof result.verdict !== 'string')
+    throw new HttpError(503, 'external_result_unavailable', 'the engine result could not be read');
+  const stated = hypothesis ?? (isObject(upload.hypothesis) ? upload.hypothesis : {});
+  const topic = typeof stated.statement === 'string' ? stated.statement.trim() : result.hypothesis_id;
+  await deps.store.insertRun({
+    runId: started.runId,
+    projectId,
+    kind: 'external',
+    parentRunId: parent.runId,
+    hypothesisId: result.hypothesis_id,
+    topic: topic.slice(0, 500),
+    reviewMode: record?.review_mode ?? 'light',
+    domains: record?.domains ?? [],
+    status: started.status,
+    createdBy: who.email,
+  });
+  return json(201, { run_id: started.runId, status: started.status, verdict: result.verdict });
+}
+
 async function runState(deps: Deps, meta: RunMeta & { lastSeq: number }) {
+  const external = await deps.store.getRun(meta.runId).catch(() => null);
+  if (external?.kind === 'external') {
+    // The D1 row is committed after mirroring. The Durable Object finishes when it receives
+    // the completion events, keeping event streams open until those events can be delivered.
+    return json(200, { ...external, last_seq: meta.lastSeq });
+  }
   let status: string = meta.status;
   let message = meta.message;
   let cost: string | null = null;
@@ -427,13 +584,25 @@ async function control(deps: Deps, meta: RunMeta, action: string, request: Reque
   );
 }
 
+function figureType(path: string): string | undefined {
+  if (!path.startsWith('stage-12/figures/')) return undefined;
+  if (path.endsWith('.png')) return 'image/png';
+  if (path.endsWith('.svg')) return 'image/svg+xml';
+  return undefined;
+}
+
 async function artifact(deps: Deps, meta: RunMeta, path: string) {
   if (!meta.engineRunId || !ARTIFACT_PATH.test(path)) throw new HttpError(404, 'not_found');
   const object = await deps.bucket.get(`i2h/runs/${meta.engineRunId}/${path}`);
   if (!object) throw new HttpError(404, 'not_found');
   const type = path.endsWith('.json') ? 'application/json' : path.endsWith('.md') ? 'text/markdown' : 'text/plain';
+  const image = figureType(path);
   return new Response(await object.arrayBuffer(), {
-    headers: { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' },
+    headers: {
+      'Content-Type': image ?? `${type}; charset=utf-8`, 'Cache-Control': 'no-store',
+      ...(image ? { 'X-Content-Type-Options': 'nosniff' } : {}),
+      ...(image === 'image/svg+xml' ? { 'Content-Security-Policy': "sandbox; default-src 'none'" } : {}),
+    },
   });
 }
 
@@ -802,6 +971,13 @@ async function publicRoute(deps: Deps, request: Request, parts: string[]): Promi
   if (action === 'artifacts' && request.method === 'GET') return artifact(deps, meta, rest.join('/'));
   if (action === 'experiments' && request.method === 'POST' && !rest.length)
     return startExperiment(deps, projectId, who, meta, request);
+  if (action === 'external-results' && !rest.length) {
+    if (request.method === 'POST') return startExternalResults(deps, projectId, who, meta, request);
+    if (request.method === 'GET') {
+      const limit = Number(new URL(request.url).searchParams.get('limit') ?? 100) || 100;
+      return json(200, { runs: await deps.store.listRuns(projectId, limit, { kind: 'external', parent: runId }) });
+    }
+  }
   if (action === 'narration' && deps.narration)
     return narrationRoute(
       { ...deps.narration, bucket: deps.bucket, sharedLlm: () => sharedLlmSettings(deps.store) },
@@ -848,7 +1024,10 @@ async function mirror(deps: Deps, request: Request, engineRunId: string, path: s
       b.toString(16).padStart(2, '0'),
     ).join('');
     if (digest !== sha256) throw new HttpError(422, 'digest_mismatch');
-    await deps.bucket.put(prefix + path, data, { customMetadata: { sha256 } });
+    const type = figureType(path);
+    await deps.bucket.put(prefix + path, data, {
+      customMetadata: { sha256 }, ...(type ? { httpMetadata: { contentType: type } } : {}),
+    });
     return json(201, { ok: true });
   }
   throw new HttpError(405, 'method_not_allowed');

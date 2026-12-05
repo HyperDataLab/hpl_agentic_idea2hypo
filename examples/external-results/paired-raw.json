@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "kind": "external_results",
+  "hypothesis_id": "H1",
+  "metric": "top-1 test accuracy",
+  "unit": "percentage points",
+  "arms": {"baseline": "FedAvg", "treatment": "FedProx (mu = 0.01)"},
+  "design": "paired",
+  "method_description": "Train each arm for 100 rounds on the same client split and initialization within each seed, then measure top-1 accuracy on the CIFAR-10 test set.",
+  "data_origin": "public_dataset",
+  "dataset_description": "CIFAR-10 with a Dirichlet(0.3) label split across 20 clients and the standard held-out test set.",
+  "tool": "Flower 1.9 + PyTorch 2.3",
+  "values": {
+    "units": ["seed-0", "seed-1", "seed-2", "seed-3", "seed-4", "seed-5", "seed-6", "seed-7", "seed-8", "seed-9"],
+    "baseline": [67.2, 65.8, 68.1, 66.4, 69.0, 64.9, 67.6, 68.4, 66.7, 67.1],
+    "treatment": [68.1, 67.6, 68.0, 67.9, 70.2, 66.5, 68.0, 69.3, 68.2, 67.8]
+  }
+}

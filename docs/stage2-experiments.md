@@ -3,7 +3,8 @@
 Stage 1 (this engine's stages 1 to 9) ends at falsifiable hypotheses. Stage 2 takes **one** hypothesis
 of a completed stage-1 run, plans a computational test, has the model write the experiment, runs it in
 an isolated sandbox, and computes the estimate, its confidence interval and the verdict in trusted
-code. Stage 3 (hpl_agentic_writer) writes the Results from what stage 2 recorded.
+code. Stage 3 (hpl_agentic_writer) writes the Results from what stage 2 recorded. See
+[external results](external-results.md) to upload results from an experiment run elsewhere.
 
 Design decided on 2026-12-01 after a debate (infrastructure, methodology, product, critic). Inspired by
 AutoResearchClaw stages 9 to 15 (see [INSPIRE.md](../INSPIRE.md)), without its simulated mode, stdout
@@ -19,7 +20,7 @@ parsing or forced PROCEED.
 3. **No result without values.** Zero finite values for an arm means `failed`, never a default.
 4. **Honest vocabulary.** A simulation written by the same model that wrote the method cannot
    "support" a hypothesis. Verdicts are `consistent_in_simulation`, `contradicted_in_simulation`,
-   `inconclusive`, `failed`. Plain "supported" is reserved for real data (not in this version).
+   `inconclusive`, `failed`. Uploads from real or public datasets use the external-results verdicts.
 5. **The falsification zone comes from the hypothesis's `prediction` by code**, never from the
    model: `> 0` → zone `(-inf, 0]`, `< 0` → `[0, +inf)`, `≠ 0` → `[0, 0]`. The original
    `falsification_criteria` text is shown beside it at the plan gate.
@@ -247,5 +248,5 @@ consistent_in_simulation|contradicted_in_simulation|inconclusive|failed, scope: 
 
 ## Not in this version
 
-Real or public datasets, user CSV, refine (more seeds) and pivot loops, the PI service, tree search,
+Real or public datasets in the sandbox, refine (more seeds) and pivot loops, the PI service, tree search,
 several hypotheses in one run, GPU.

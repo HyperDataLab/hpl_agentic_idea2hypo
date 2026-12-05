@@ -69,6 +69,11 @@ def bootstrap_ci(diffs: list[float], *, seed: int = 0) -> tuple[float, float]:
     means = sorted(
         sum(diffs[rng.randrange(n)] for _ in range(n)) / n for _ in range(BOOTSTRAP_RESAMPLES)
     )
+    return percentile_interval(means)
+
+
+def percentile_interval(means: list[float]) -> tuple[float, float]:
+    """Use the same percentile indices for both bootstrap designs."""
     alpha = (1 - CI_LEVEL) / 2
     low = means[int(math.floor(alpha * BOOTSTRAP_RESAMPLES))]
     top = int(math.ceil((1 - alpha) * BOOTSTRAP_RESAMPLES)) - 1

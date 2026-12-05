@@ -5,11 +5,15 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
+from fastapi.responses import JSONResponse
+from pydantic import ValidationError
 
 from idea2hypothesis.api.schemas import (
     EventItem,
     EventsBatchResponse,
     ExperimentCreateRequest,
+    ExternalResultsRequest,
+    ExternalResultsResponse,
     GateAnswerRequest,
     OkResponse,
     ResumeRequest,
@@ -18,6 +22,7 @@ from idea2hypothesis.api.schemas import (
     RunStateResponse,
 )
 from idea2hypothesis.api.service import RunService, ServiceError
+from idea2hypothesis.experiment.external import InvalidUpload
 
 router = APIRouter(tags=["Engine Runs (Platform BE Integration)"])
 
@@ -62,6 +67,46 @@ async def start_experiment(
     if not created:
         response.status_code = status.HTTP_200_OK
     return RunCreateResponse(**{k: v for k, v in state.items() if k != "last_source_seq"})
+
+
+@router.post(
+    "/external-results",
+    status_code=status.HTTP_201_CREATED,
+    response_model=ExternalResultsResponse,
+    summary="Record uploaded experiment results (idempotent by platform_run_id)",
+)
+async def external_results(
+    request: Request, response: Response, service: RunService = Depends(get_service)
+) -> Any:
+    try:
+        try:
+            body = await request.json()
+        except (ValueError, RecursionError) as exc:
+            raise InvalidUpload([{"field": "body", "message": "must be valid JSON"}]) from exc
+        req = ExternalResultsRequest.model_validate(body)
+        offset = request.headers.get("X-External-Hypothesis-Offset", "0")
+        if not (offset.isascii() and offset.isdecimal() and len(offset) <= 15):
+            raise InvalidUpload(
+                [
+                    {
+                        "field": "X-External-Hypothesis-Offset",
+                        "message": "must be a non-negative integer",
+                    }
+                ]
+            )
+        state, created = await service.create_external_run(req, hypothesis_offset=int(offset))
+    except ValidationError as exc:
+        errors = [
+            {"field": ".".join(map(str, error["loc"])) or "body", "message": error["msg"]}
+            for error in exc.errors(include_input=False)
+        ]
+    except InvalidUpload as exc:
+        errors = exc.errors
+    else:
+        if not created:
+            response.status_code = status.HTTP_200_OK
+        return ExternalResultsResponse(popper_run_id=state["popper_run_id"], status=state["status"])
+    return JSONResponse(status_code=422, content={"error": "invalid_upload", "errors": errors})
 
 
 @router.get(

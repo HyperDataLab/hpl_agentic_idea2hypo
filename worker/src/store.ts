@@ -27,7 +27,7 @@ export interface Project {
   updated_at: string;
 }
 
-export const RUN_KINDS = ['research', 'experiment'] as const;
+export const RUN_KINDS = ['research', 'experiment', 'external'] as const;
 export type RunKind = (typeof RUN_KINDS)[number];
 
 export interface RunRecord {
@@ -282,6 +282,16 @@ export class Store {
   async getRun(runId: string): Promise<RunRecord | null> {
     const row = await this.db.prepare(`SELECT * FROM runs WHERE id = ?`).bind(runId).first<RunRow>();
     return row ? toRun(row) : null;
+  }
+
+  /** Highest assigned external hypothesis number, including runs offloaded from the engine. */
+  async externalHypothesisOffset(projectId: string, parentRunId: string): Promise<number> {
+    const row = await this.db.prepare(
+      `SELECT MAX(CAST(substr(hypothesis_id, 2) AS INTEGER)) AS last
+       FROM runs WHERE project_id = ? AND parent_run_id = ? AND kind = 'external'
+         AND hypothesis_id GLOB 'E[0-9]*' AND substr(hypothesis_id, 2) NOT GLOB '*[^0-9]*'`,
+    ).bind(projectId, parentRunId).first<{ last: number | null }>();
+    return row?.last ?? 0;
   }
 
   async insertRun(run: {
