@@ -548,3 +548,97 @@ describe('doiKey', () => {
     for (const input of vectors.invalid) expect(await doiKey(input)).toBeNull();
   });
 });
+
+describe('the shared model fills in a missing key (sharedLlm.ts)', () => {
+  const SHARED = {
+    base_url: 'https://9router.lab/v1',
+    api_key: 'sk-lab-shared-9999',
+    model: 'lab-model',
+    role_models: { judge: 'lab-judge' },
+  };
+  const FILLED = { base_url: SHARED.base_url, api_key: SHARED.api_key, model: SHARED.model, role_models: SHARED.role_models };
+  const share = (enabled = true) => deps.store.putSharedLlm({ ...SHARED, enabled }, 'lam@hyperdatalab.org');
+  const post = (path: string, body: Record<string, unknown>) =>
+    call(path, { method: 'POST', token: GOOD, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const startWith = (extra: Record<string, unknown>) =>
+    post('/v1/projects/proj-1/runs', { topic: 'A topic long enough', review_mode: 'copilot', ...extra });
+  const sentLlm = (at = -1) => JSON.parse(String(engineCalls.at(at)?.init?.body)).llm;
+
+  it('starts a run without llm (or with one that has no key) on the shared model', async () => {
+    await share();
+    expect((await startWith({})).status).toBe(201);
+    expect(sentLlm()).toEqual(FILLED);
+    expect((await startWith({ llm: { base_url: 'https://mine.example/v1', model: 'mine', api_key: '  ' } })).status).toBe(201);
+    expect(sentLlm()).toEqual(FILLED);
+  });
+
+  it('forwards a personal llm unchanged and never reads the shared one over it', async () => {
+    await share();
+    expect((await startWith({ llm: LLM })).status).toBe(201);
+    expect(sentLlm()).toEqual(LLM);
+  });
+
+  it('does not use a disabled shared model, and keeps today\'s body when there is none', async () => {
+    await share(false);
+    await startWith({});
+    expect(JSON.parse(String(engineCalls.at(-1)?.init?.body))).not.toHaveProperty('llm');
+    await deps.store.deleteSharedLlm();
+    await startWith({});
+    expect(JSON.parse(String(engineCalls.at(-1)?.init?.body))).not.toHaveProperty('llm');
+  });
+
+  it('fills resume and gate answers, but not pause or cancel', async () => {
+    await startWith({ llm: LLM });
+    await share();
+    await post('/v1/projects/proj-1/runs/run-1/resume', {});
+    expect(engineCalls.at(-1)?.path).toBe('/runs/i2h-engine-1/resume');
+    expect(sentLlm()).toEqual(FILLED);
+    await post('/v1/projects/proj-1/runs/run-1/gates/gate-s05-a1', { option_id: 'approve' });
+    expect(JSON.parse(String(engineCalls.at(-1)?.init?.body))).toEqual({ option_id: 'approve', llm: FILLED });
+    await post('/v1/projects/proj-1/runs/run-1/gates/gate-s05-a1', { option_id: 'approve', llm: LLM });
+    expect(sentLlm()).toEqual(LLM);
+    await post('/v1/projects/proj-1/runs/run-1/pause', {});
+    expect(JSON.parse(String(engineCalls.at(-1)?.init?.body))).toEqual({});
+  });
+
+  it('fills an experiment start', async () => {
+    await startWith({ llm: LLM });
+    await internal('/internal/runs/run-1/events', {
+      method: 'POST',
+      body: JSON.stringify({
+        events: [
+          { source_seq: 1, type: 'run.started', payload: {} },
+          { source_seq: 2, type: 'run.completed', payload: {} },
+        ],
+      }),
+    });
+    await bucket.put('i2h/runs/i2h-engine-1/stage-08/hypotheses.json', JSON.stringify({ hypotheses: [{ id: 'H1', statement: 's' }] }));
+    await share();
+    expect((await post('/v1/projects/proj-1/runs/run-1/experiments', { hypothesis_id: 'H1' })).status).toBe(201);
+    expect(engineCalls.at(-1)?.path).toBe('/experiments');
+    expect(sentLlm()).toEqual(FILLED);
+  });
+
+  it('writes a narration with the shared model when the body has no key', async () => {
+    await startWith({ llm: LLM });
+    await share();
+    const asked: { url: string; auth: string | null }[] = [];
+    deps.narration = {
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        asked.push({ url: String(input), auth: new Headers(init?.headers).get('authorization') });
+        return Response.json({ choices: [{ message: { content: '{"segments":[{"speaker":"narrator","text":"Xin chào."}]}' } }] });
+      }) as typeof fetch,
+      ttsModel: 'eleven_v3',
+      narratorVoice: 'AAAAAAAAAAAAAAAAAAAA',
+      agentVoices: {},
+    };
+    const response = await post('/v1/projects/proj-1/runs/run-1/narration', {
+      stage_key: 'screen',
+      mode: 'explain',
+      digest: { stage: 'screen' },
+    });
+    expect(response.status).toBe(201);
+    expect(asked).toEqual([{ url: 'https://9router.lab/v1/chat/completions', auth: 'Bearer sk-lab-shared-9999' }]);
+    expect(await response.text()).not.toContain('sk-lab');
+  });
+});
