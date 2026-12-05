@@ -283,6 +283,14 @@ def _limitations(result: dict[str, Any], params_status: str) -> list[dict[str, s
                 "The seed 0 repeat did not confirm reproducibility for both arms.",
             )
         )
+    if str(result.get("verdict_rule") or "").startswith("degenerate experiment"):
+        facts.append(
+            (
+                "L7.degenerate",
+                "The metric carried no variation across seeds, so the experiment was "
+                "uninformative about the hypothesis.",
+            )
+        )
     if params_status != "declared":
         facts.append(
             (

@@ -145,7 +145,8 @@ Non-finite values are recorded as `null`. The engine trusts nothing else in the 
 Verdict rule (code, `experiment/analysis.py`): CI entirely inside the zone → `contradicted_in_simulation`;
 CI entirely outside the zone → `consistent_in_simulation`; otherwise `inconclusive`. Fewer than 5
 paired seeds, a planned seed that gave no value (dropping seeds could bias the result; an attempt
-with a missing seed is repaired first) or a failed determinism check → `inconclusive` with the reason. For `≠ 0` the zone is a
+with a missing seed is repaired first), a failed determinism check or a degenerate experiment (each arm constant
+across seeds, or the treatment equal to the baseline on every seed) → `inconclusive` with the reason. For `≠ 0` the zone is a
 point, so `contradicted_in_simulation` cannot be reached.
 
 ### `stage-12/evidence_pack.json`
@@ -200,6 +201,7 @@ Sentences are written by code, numbers with 4 significant digits. Stable ids:
 | `L4.forking_paths` | more than one code attempt (repairs to disclose) | |
 | `L5.not_deterministic` | the seed-0 repeat differed, or gave no finite value | |
 | `L6.params_unknown` | `params_status` is not `declared` | |
+| `L7.degenerate` | the verdict rule starts with `degenerate experiment` | the metric carried no variation, so the run was uninformative |
 
 `R1.verdict` reads "The simulation result is consistent with H1 in simulation (rule)." so it stands alone;
 `R1.estimate` names the number of paired seeds. If the pack cannot be built (for example a run folder restored
