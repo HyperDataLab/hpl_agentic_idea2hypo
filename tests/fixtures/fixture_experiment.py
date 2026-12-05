@@ -46,10 +46,19 @@ FIXTURE_PLAN = {
 GOOD_CODE = """
 import random
 
+PARAMS = {
+    "baseline": {"value": 100, "unit": "rounds", "provenance": "assumed",
+                 "rationale": "Nominal baseline duration for the fixture."},
+    "spread": {"value": 10, "unit": "rounds", "provenance": "assumed",
+               "rationale": "Range of variation across seeds."},
+    "reduction": {"value": 20, "unit": "rounds", "provenance": "assumed",
+                  "rationale": "Fixed treatment difference for testing the analysis."},
+}
+
 def run(arm, seed):
     rng = random.Random(seed)
-    base = 100 + rng.random() * 10
-    return base - 20 if arm == "treatment" else base
+    base = PARAMS["baseline"]["value"] + rng.random() * PARAMS["spread"]["value"]
+    return base - PARAMS["reduction"]["value"] if arm == "treatment" else base
 """
 
 #: Fails at import, so the harness writes no values.

@@ -12,6 +12,7 @@ from collections.abc import Callable
 from typing import Any
 
 from idea2hypothesis.experiment import analysis, design
+from idea2hypothesis.experiment.evidence import build_evidence_pack, fmt, verdict_statement
 from idea2hypothesis.experiment.harness import (
     HARNESS_SOURCE,
     CodeRejected,
@@ -23,7 +24,7 @@ from idea2hypothesis.experiment.sandbox import ExecResult, SandboxPort, SandboxU
 from idea2hypothesis.llm.models import LLMError, LLMResponse
 from idea2hypothesis.pipeline import events as ev
 from idea2hypothesis.pipeline.control import CANCEL, RunBusyError, RunInterrupted
-from idea2hypothesis.pipeline.models import RunStatus, Services
+from idea2hypothesis.pipeline.models import RunStatus, Services, Stage
 from idea2hypothesis.pipeline.usage import UsageMeter
 
 logger = logging.getLogger(__name__)
@@ -455,7 +456,14 @@ class ExperimentRunner:
             node = f"{hid}-v{attempt}"
             if code is None:
                 code, response = await design.write_code(
-                    self.services.llm, plan, record["hypothesis"]["statement"]
+                    self.services.llm,
+                    plan,
+                    record["hypothesis"]["statement"],
+                    [
+                        r
+                        for r in record["hypothesis"].get("evidence_refs") or []
+                        if isinstance(r, str)
+                    ],
                 )
             else:
                 code, response = await design.repair_code(
@@ -563,6 +571,63 @@ class ExperimentRunner:
 
     # -- stage 12: analyse ---------------------------------------------
 
+    def _parent_cards(self, record: dict[str, Any]) -> list[dict[str, Any]]:
+        """The parent run's evidence cards, or none: the pack keeps bare card ids then."""
+        stage = Stage.KNOWLEDGE_EXTRACT
+        try:
+            parent_id = record.get("parent_engine_run_id") or self.store.find_by_platform(
+                record["parent_run_id"]
+            )
+            if not parent_id:
+                return []
+            parent = self.store.artifacts(parent_id)
+            names = parent.list_files(stage)
+        except Exception:  # an unreachable parent must never fail the experiment run
+            logger.warning("evidence pack: parent cards of %s unreachable", record.get("run_id"))
+            return []
+        cards = []
+        for name in names:
+            if name.startswith("cards/") and name.endswith(".json"):
+                try:
+                    card = parent.read_json(stage, name)
+                except (OSError, ValueError):
+                    continue
+                if isinstance(card, dict) and isinstance(card.get("card_id"), str):
+                    cards.append(card)
+        return cards
+
+    def _write_evidence_pack(
+        self,
+        run_id: str,
+        record: dict[str, Any],
+        plan: dict[str, Any],
+        kept: dict[str, Any],
+        result: dict[str, Any],
+    ) -> None:
+        """``stage-12/evidence_pack.json``. Without it a writer reads result.json, so a pack that
+        cannot be built (a hand-restored run folder, say) is logged and left out, and the run
+        still completes with the verdict it already has."""
+        art = self.store.artifacts(run_id)
+        try:
+            pack = build_evidence_pack(
+                run_id=run_id,
+                plan=plan,
+                hypothesis=art.read_json(PLAN_STAGE, "hypothesis.json"),
+                kept=kept,
+                result=result,
+                code=art.read_text(RUN_STAGE, f"attempt-{kept['attempt']}/experiment.py"),
+                outcomes=[
+                    art.read_json(RUN_STAGE, f"attempt-{i}/outcome.json")
+                    for i in range(1, int(kept["attempts"]) + 1)
+                ],
+                cards=self._parent_cards(record),
+                plan_approved_at=record.get("plan_approved_at"),
+            )
+        except Exception:
+            logger.exception("evidence pack of %s could not be built; result.json stands", run_id)
+            return
+        art.write_json(ANALYSIS_STAGE, "evidence_pack.json", pack)
+
     async def _analyse(self, run_id: str) -> None:
         record = self.store.read_run(run_id)
         art = self.store.artifacts(run_id)
@@ -580,8 +645,10 @@ class ExperimentRunner:
             plan, kept["output"], code_sha256=kept["code_sha256"], attempts=int(kept["attempts"])
         )
         art.write_json(ANALYSIS_STAGE, "result.json", result)
-        art.write_text(ANALYSIS_STAGE, "result.md", render_markdown(plan, result))
+        self._write_evidence_pack(run_id, record, plan, kept, result)
         h = record["hypothesis"]
+        art.write_text(ANALYSIS_STAGE, "result.md", render_markdown(plan, result))
+        art.write_manifest(ANALYSIS_STAGE, run_id=run_id, attempt=record["attempt"])
         recorded = {
             "key": plan["report_key"], "hypothesis_id": plan["hypothesis_id"], "round": 1,
             "node_id": record.get("best_node"), "estimate": result["estimate"],
@@ -616,30 +683,14 @@ class ExperimentRunner:
 # ---------------------------------------------------------------------------
 
 
-def fmt(value: float | None) -> str:
-    if value is None:
-        return "n/a"
-    return f"{value:.4g}"
-
-
-_LABEL_WORDS = {
-    analysis.CONSISTENT: "consistent with {h} in simulation",
-    analysis.CONTRADICTED: "contradicts {h} in simulation",
-    analysis.INCONCLUSIVE: "inconclusive for {h}",
-    analysis.FAILED: "not a test of {h}: no usable values",
-}
-
-
 def verdict_sentence(plan: dict[str, Any], result: dict[str, Any]) -> str:
-    h = plan["hypothesis_id"]
-    verdict_words = _LABEL_WORDS[result["verdict"]].format(h=h)
+    statement = verdict_statement(plan, result)
     if result["estimate"] is None:
-        return f"The experiment is {verdict_words} ({result['verdict_rule']})."
+        return statement
     return (
         f"In a simulation with synthetic data ({result['n_paired']} paired seeds), treatment minus "
         f"baseline in {plan['metric']} was {fmt(result['estimate'])} {plan['unit']} (95% CI "
-        f"{fmt(result['ci_low'])} to {fmt(result['ci_high'])}); this is {verdict_words} "
-        f"({result['verdict_rule']})."
+        f"{fmt(result['ci_low'])} to {fmt(result['ci_high'])}). {statement}"
     )
 
 

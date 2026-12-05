@@ -41,7 +41,7 @@ references the stage-1 run (`parent_run_id`, the platform id; `parent_engine_run
 | 10 | `EXPERIMENT_PLAN` | `stage-10/plan.json`, `stage-10/hypothesis.json` | `NOT_SIMULABLE` (plan says it cannot be simulated), `LLM_OUTPUT_INVALID` |
 | — | plan gate | person approves or rejects the plan (always, every review mode) | rejected → run `cancelled` |
 | 11 | `EXPERIMENT_RUN` | `stage-11/attempt-N/experiment.py`, `stage-11/attempt-N/outcome.json`, `stage-11/values.json` | `EXPERIMENT_FAILED` (no attempt produced values after 3 repairs), `SANDBOX_UNAVAILABLE` |
-| 12 | `RESULT_ANALYSIS` | `stage-12/result.json`, `stage-12/result.md` | `NO_VALUES` |
+| 12 | `RESULT_ANALYSIS` | `stage-12/result.json`, `stage-12/evidence_pack.json`, `stage-12/result.md`, `stage-12/manifest.json` (sha256 of each) | `NO_VALUES` |
 
 ### `stage-10/plan.json`
 
@@ -79,6 +79,28 @@ model's `experiment.py`. `experiment.py` must define `run(arm: str, seed: int) -
 only `math, random, statistics, itertools, functools, collections, heapq, dataclasses, typing,
 numpy, scipy, pandas, sklearn`. A static check refuses other imports, `open`, `eval`, `exec`,
 `__import__`, `os`, `sys`, `subprocess`, `socket`.
+
+`experiment.py` should also declare its parameters in one module-level dictionary literal, which the
+harness never reads (it only calls `run`) and the evidence pack reads statically (`ast.literal_eval`, the code
+is never imported for this):
+
+```python
+PARAMS = {
+    "n_clients": {"value": 20, "unit": None, "provenance": "assumed",
+                  "rationale": "A small federation that still shows staleness."},
+    "delay_sigma": {"value": 0.8, "unit": "log-s", "provenance": "cited:C3",
+                    "rationale": "Delay spread reported for mobile clients."},
+}
+```
+
+Each entry is `name -> {value, unit (optional, string or None), provenance, rationale}`; `value` is a JSON
+literal; `provenance` is `assumed`, `calibrated` or `cited:<card_id or cite_key>`; `rationale` is one line.
+No expressions, names or calls, and PARAMS is never changed after its declaration (no item assignment,
+`update`, `global PARAMS`); otherwise the whole declaration is `invalid`. A `cited:` id must be one of the
+hypothesis's `evidence_refs` or the `cite_key` of one of those cards (the code prompt lists the ids); an
+unknown id leaves that entry out. Two entries with the same name are both left out. A missing or empty PARAMS
+is allowed (`params_status: "missing"`). `declared` means the generated code declared its parameters;
+nothing checks that `run` uses them as declared.
 
 `POST <worker internal>/runs/<platform run id>/sandbox/exec` (header `X-Service-Key`)
 
@@ -125,6 +147,66 @@ CI entirely outside the zone → `consistent_in_simulation`; otherwise `inconclu
 paired seeds, a planned seed that gave no value (dropping seeds could bias the result; an attempt
 with a missing seed is repaired first) or a failed determinism check → `inconclusive` with the reason. For `≠ 0` the zone is a
 point, so `contradicted_in_simulation` cannot be reached.
+
+### `stage-12/evidence_pack.json`
+
+What a writer may say about the run, built by code only (`experiment/evidence.py`) from `plan.json`,
+`stage-10/hypothesis.json`, `values.json`, the kept `experiment.py`, each attempt's `outcome.json`,
+`result.json` and, when the parent run's folder is reachable, its `stage-06/cards/*.json`. Never by the
+model. research-writer reads it (when present) to render Methods, Results and Limitations by code.
+
+```jsonc
+{
+  "schema_version": 1, "kind": "evidence_pack",
+  "identity": {"run_id", "parent_run_id", "hypothesis_id", "report_key", "plan_hash",
+               "plan_approved_at": null, "deviations": []},
+  "hypothesis": {"statement", "estimand", "prediction", "falsification_text", "zone"},
+  "design": {"arms": {"baseline", "treatment"}, "setting", "metric", "unit",
+             "seeds": [0, 1, …], "per_seed_budget_s"},
+  "params": [{"name", "value", "unit", "provenance", "rationale"}],   // from PARAMS, valid entries only
+  "params_status": "declared | missing | invalid", "params_issues": ["why an entry was left out"],
+  "code": {"sha256", "attempts", "kept_attempt",
+           "attempt_outcomes": [{"attempt", "outcome": "ok | failed", "kept", "paired", "summary"}],
+           // summary: "N paired seeds", or the problem and the exception line; the kept attempt may be a
+           // "failed" one that still gave the most paired seeds (kept: true)
+           "python_version": null, "numpy_version": null},              // only if the harness reports them
+  "results": {"arms": {"baseline": {"n", "mean", "sd", "min", "max"}, "treatment": {…}},  // sd: n−1, null below 2
+              "paired": {"n", "mean", "sd"}, "estimate", "ci_low", "ci_high", "ci_level", "ci_method",
+              "verdict", "verdict_rule", "deterministic",
+              "values_sha256"},          // sha256 of the kept values as compact, key-sorted JSON
+  "tables": [{"id": "T1", "kind": "descriptives", "title", "columns", "rows", "caption_facts"}],
+  "figures": [{"id": "F1", "kind": "paired_differences", "data": {"seeds", "differences"}, "caption_facts"},
+              {"id": "F2", "kind": "estimate_ci", "data": {"estimate", "ci_low", "ci_high", "ci_level", "zone"},
+               "caption_facts"}],          // data specs, no images
+  "claims_allowed": [{"id", "text"}],
+  "claims_forbidden": [{"id", "text"}],
+  "limitations_seed": [{"id", "text"}],
+  "evidence_refs": [{"card_id", "cite_key", "doi", "abstract_only"}],  // null fields when the cards are unreachable
+  "data_origin": "synthetic", "claim_scope": "simulation_only"
+}
+```
+
+Sentences are written by code, numbers with 4 significant digits. Stable ids:
+
+| Id | Present when | Says |
+| --- | --- | --- |
+| `R1.estimate`, `R1.ci` | verdict is not `failed` | mean paired difference; the interval |
+| `R1.verdict` | always | the verdict sentence and its rule |
+| `D1.seeds`, `D1.arms`, `D1.metric` | always | the planned design |
+| `X1.real_systems`, `X2.causal_real_world`, `X3.strong_verbs` | always (`claims_forbidden`) | no generalising to real systems or data, no real-world causal claims, never "supported", "proves" or "demonstrates" |
+| `L1.synthetic` | always | synthetic data only |
+| `L2.few_seeds` | fewer than 20 paired seeds | |
+| `L3.wide_ci` | interval wider than 2·\|estimate\|, or estimate 0 | |
+| `L4.forking_paths` | more than one code attempt (repairs to disclose) | |
+| `L5.not_deterministic` | the seed-0 repeat differed, or gave no finite value | |
+| `L6.params_unknown` | `params_status` is not `declared` | |
+
+`R1.verdict` reads "The simulation result is consistent with H1 in simulation (rule)." so it stands alone;
+`R1.estimate` names the number of paired seeds. If the pack cannot be built (for example a run folder restored
+without its attempt files), the failure is logged, no pack is written and the run completes with its
+`result.json`. Stage 12 of an experiment run has a `manifest.json`; stages 10 and 11 have none.
+
+A reader must check `schema_version == 1` and `kind == "evidence_pack"` and otherwise use `result.json`.
 
 ## Engine API (container, `X-Service-Key`)
 

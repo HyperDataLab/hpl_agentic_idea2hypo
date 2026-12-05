@@ -472,10 +472,16 @@ describe('experiments (stage 2)', () => {
 
   it('serves stage-2 artifacts', async () => {
     await start();
-    await bucket.put('i2h/runs/i2h-engine-1/stage-12/result.json', '{"verdict":"inconclusive"}');
+    for (const [name, content] of <[string, string][]>[
+      ['result.json', '{"verdict":"inconclusive"}'],
+      ['evidence_pack.json', '{"schema_version":1,"kind":"evidence_pack"}'],
+    ]) {
+      await bucket.put(`i2h/runs/i2h-engine-1/stage-12/${name}`, content);
+      const response = await call(`/v1/projects/proj-1/runs/run-1/artifacts/stage-12/${name}`, { token: GOOD });
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe(content);
+    }
     await bucket.put('i2h/runs/i2h-engine-1/stage-11/attempt-1/outcome.json', '{}');
-    const ok = await call('/v1/projects/proj-1/runs/run-1/artifacts/stage-12/result.json', { token: GOOD });
-    expect(await ok.text()).toBe('{"verdict":"inconclusive"}');
     expect((await call('/v1/projects/proj-1/runs/run-1/artifacts/stage-11/attempt-1/outcome.json', { token: GOOD })).status).toBe(200);
     expect((await call('/v1/projects/proj-1/runs/run-1/artifacts/stage-13/x.json', { token: GOOD })).status).toBe(404);
   });
