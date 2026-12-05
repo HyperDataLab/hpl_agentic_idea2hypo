@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import dataclasses
 import hashlib
+import json
 import logging
 import os
 import re
@@ -40,8 +41,9 @@ from idea2hypothesis.api.webhooks import (
     validate_callback_url,
 )
 from idea2hypothesis.config import Config, LLMConfig
-from idea2hypothesis.experiment import external
+from idea2hypothesis.experiment import external, external_erp
 from idea2hypothesis.experiment import runner as experiment
+from idea2hypothesis.experiment.erp import ERP_SCHEMA
 from idea2hypothesis.experiment.sandbox import SandboxPort, build_sandbox
 from idea2hypothesis.literature.corpus import GatewayCorpora
 from idea2hypothesis.literature.credentials import WorkerAccounts, set_account_source
@@ -85,6 +87,7 @@ from idea2hypothesis.pipeline.runner import (
 from idea2hypothesis.pipeline.services import build_services
 from idea2hypothesis.pipeline.usage import MeteredLLM, UsageMeter
 from idea2hypothesis.storage.artifacts import STAGE_COUNT
+from idea2hypothesis.storage.external_uploads import ExternalUploadReceipts
 from idea2hypothesis.storage.mirror import HttpRunMirror, MirrorSync, RunMirror
 from idea2hypothesis.storage.runs import RunNotFoundError, RunStore, utc_now
 
@@ -159,6 +162,7 @@ class RunService:
                 config.api.worker_url, os.environ.get(config.api.worker_key_env, "")
             )
         self.mirror = MirrorSync(self.store, mirror) if mirror is not None else None
+        self.external_receipts = ExternalUploadReceipts(self.store, mirror)
         if services is None and config.api.worker_url:
             # The literature sources' accounts the lab entered in the app (rotated on quota).
             set_account_source(
@@ -680,38 +684,88 @@ class RunService:
             self.spawn(runner.start(run_id))
         return self.state(run_id), True
 
-    async def create_external_run(
+    async def create_external_runs(
         self, req: ExternalResultsRequest, *, hypothesis_offset: int = 0
     ) -> tuple[dict[str, Any], bool]:
-        """Validate and record a complete uploaded experiment without provisioning services."""
-        # Derive the id so an idempotent retry can find its mirror after a container restart.
-        digest = hashlib.sha256(req.platform_run_id.encode()).hexdigest()
-        run_id = f"i2h-ext-{digest[:32]}"
-        async with self._create_lock:
-            existing = self.store.find_by_platform(req.platform_run_id)
-            if existing:
-                return await self._complete_external(existing), False
-            if await self._restore_external(run_id):
-                self.store.claim_platform_id(req.platform_run_id, run_id)
-                return await self._complete_external(run_id), False
+        """Record one completed external run per confirmatory primary comparison."""
+        request_key = external.digest(["request", req.parent_run_id, req.platform_run_id])
+        async with self.edit_lock(f"external:{req.parent_run_id}"):
+            try:
+                return await self._create_external_batch(req, request_key, hypothesis_offset)
+            except (httpx.HTTPError, OSError) as exc:
+                raise ServiceError(503, {"code": "MIRROR_UNAVAILABLE"}) from exc
+
+    async def _create_external_batch(
+        self, req: ExternalResultsRequest, request_key: str, offset: int
+    ) -> tuple[dict[str, Any], bool]:
+        if receipt := await self.external_receipts.read(request_key):
+            return await self._external_response(receipt), False
         try:
             events_url = validate_callback_url(req.callback_url, self.config.api)
-        except CallbackRejected as exc:
+        except ValueError as exc:
             raise external.InvalidUpload([{"field": "callback_url", "message": str(exc)}]) from exc
-        upload = external.validate_upload(req.upload, hypothesis=req.hypothesis, files=req.files)
-        outcome = await asyncio.to_thread(external.analyse, upload)
-        if upload.hypothesis.get("evidence_refs") and self.mirror is not None:
-            # As with sandbox runs, the pack retains bare ids if the parent's cards are unavailable.
-            with contextlib.suppress(ServiceError):
-                await self.locate(req.parent_engine_run_id)
-        async with self._create_lock:
-            run_id = self.store.claim_platform_id(req.platform_run_id, run_id)
-            if self.store.exists(run_id):
-                return await self._complete_external(run_id), False
-            hypothesis_id = upload.hypothesis.get("id") or self._external_hypothesis_id(
-                req.parent_run_id, hypothesis_offset
+
+        erp, erp_bytes, simple = self._prepare_external(req, request_key)
+        selections = external_erp.validate_erp(erp, shape_checked=simple is not None)
+        version = erp["version"]
+        version = int(version) if version == int(version) else version
+        package_key = (
+            request_key
+            if simple
+            else external.digest(["erp", req.parent_run_id, erp["erp_id"], version])
+        )
+        if package_key != request_key and (
+            receipt := await self.external_receipts.read(package_key)
+        ):
+            await self.external_receipts.write(request_key, receipt)
+            return await self._external_response(receipt), False
+
+        run_ids = [
+            f"i2h-ext-{external.digest([package_key, i])[:32]}" for i in range(len(selections))
+        ]
+        upload_digest = external.digest(simple.record() if simple else erp)
+        existing = {}
+        for run_id in run_ids:
+            if self.store.exists(run_id) or (self.mirror and await self.mirror.restore(run_id)):
+                record = self.record(run_id)
+                if record["upload_digest"] != upload_digest:
+                    raise ServiceError(409, {"code": "ERP_VERSION_CONFLICT"})
+                existing[run_id] = record
+        if existing:
+            # A partial retry uses the same archived bytes in every run, even if the
+            # sender reserialized the same package between attempts.
+            erp_bytes = self.store.artifacts(next(iter(existing))).path(10, "erp.json").read_bytes()
+        elif erp_bytes is None:
+            erp_bytes = self._erp_bytes(erp)
+
+        parents = await self._external_parent_hypotheses(req.parent_engine_run_id)
+        assigned = {r["erp_hypothesis_id"]: r["hypothesis_id"] for r in existing.values()}
+        outcomes = await asyncio.to_thread(
+            lambda: [external_erp.analyse_comparison(erp, item, simple) for item in selections]
+        )
+        erp_sha256 = hashlib.sha256(erp_bytes).hexdigest()
+        for i, (run_id, mapped) in enumerate(zip(run_ids, outcomes, strict=True)):
+            if run_id in existing:
+                continue
+            parent = (
+                external_erp.parent_hypothesis(mapped.hypothesis, parents)
+                if simple is None or "id" in simple.hypothesis
+                else None
             )
-            hypothesis = {**upload.hypothesis, "id": hypothesis_id}
+            if simple and simple.hypothesis.get("id") and not parents:
+                # The service-key-protected simple route also accepts a resolved stage-8 object.
+                parent = simple.hypothesis
+            erp_hypothesis_id = mapped.hypothesis["hypothesis_id"]
+            identifier = assigned.get(erp_hypothesis_id) or (
+                parent["id"]
+                if parent
+                else self._external_hypothesis_id(req.parent_run_id, offset, parents)
+            )
+            assigned[erp_hypothesis_id] = identifier
+            hypothesis = external_erp.mapped_hypothesis(mapped, identifier, parent, simple)
+            platform_id = (
+                req.platform_run_id if simple else f"run-ext-{run_id.removeprefix('i2h-ext-')}"
+            )
             record = {
                 "kind": external.KIND,
                 "status": RunStatus.COMPLETED.value,
@@ -719,24 +773,31 @@ class RunService:
                 "attempt": 1,
                 "topic": hypothesis["statement"][:1000],
                 "domains": [],
-                "platform_run_id": req.platform_run_id,
+                "platform_run_id": platform_id,
                 "parent_run_id": req.parent_run_id,
                 "parent_engine_run_id": req.parent_engine_run_id,
-                "hypothesis_id": hypothesis_id,
+                "hypothesis_id": identifier,
                 "hypothesis": hypothesis,
-                "verdict": outcome.verdict,
+                "erp_hypothesis_id": erp_hypothesis_id,
+                "analysis_id": mapped.analysis["analysis_id"],
+                "verdict": mapped.outcome.verdict,
+                "erp_sha256": erp_sha256,
+                "upload_digest": upload_digest,
                 "usage": UsageMeter().snapshot(),
             }
-            experiment.write_external_artifacts(self.store, run_id, record, upload, outcome)
-            self.deliveries.write_meta(
-                run_id,
-                {
-                    "platform_run_id": req.platform_run_id,
-                    "callback_url": req.callback_url,
-                    "events_url": events_url,
-                    "created_at": utc_now(),
-                },
+            experiment.write_external_artifacts(
+                self.store, run_id, record, erp, erp_bytes, mapped, simple, first=i == 0
             )
+            if not req.inline_events:
+                self.deliveries.write_meta(
+                    run_id,
+                    {
+                        "platform_run_id": platform_id,
+                        "callback_url": req.callback_url,
+                        "events_url": events_url,
+                        "created_at": utc_now(),
+                    },
+                )
             self.store.create(
                 run_id,
                 record,
@@ -746,32 +807,95 @@ class RunService:
                 },
                 prompts_snapshot={},
             )
-        return await self._complete_external(run_id), True
-
-    async def _restore_external(self, run_id: str) -> bool:
-        if self.mirror is None:
-            return False
-        try:
-            return await self.mirror.restore(run_id)
-        except (httpx.HTTPError, OSError) as exc:
-            raise ServiceError(503, {"code": "MIRROR_UNAVAILABLE"}) from exc
-
-    async def _complete_external(self, run_id: str) -> dict[str, Any]:
-        record = self.record(run_id)
-        if record.get("kind") != external.KIND:
-            return self.state(run_id)
-        experiment.record_external_events(self.store, run_id, record)
-        state = self.state(run_id)
-        self.deliveries.notify(run_id)
-        if self.mirror is not None:
-            try:
+        for run_id in run_ids:
+            record = self.record(run_id)
+            self.store.claim_platform_id(record["platform_run_id"], run_id)
+            experiment.record_external_events(self.store, run_id, record)
+            self.state(run_id)
+            if self.mirror is not None:
                 await self.mirror.sync(run_id, record_last=True)
-            except (httpx.HTTPError, OSError) as exc:
-                raise ServiceError(503, {"code": "MIRROR_UNAVAILABLE"}) from exc
-        return state
+            if self.deliveries.read_meta(run_id):
+                self.deliveries.notify(run_id)
 
-    def _external_hypothesis_id(self, parent_run_id: str, offset: int) -> str:
-        """Allocate an id under the creation lock, including uploads still reaching D1."""
+        receipt = {"erp_id": erp["erp_id"], "run_ids": run_ids}
+        await self.external_receipts.write(package_key, receipt)
+        if package_key != request_key:
+            await self.external_receipts.write(request_key, receipt)
+        return await self._external_response(receipt), len(existing) != len(run_ids)
+
+    def _prepare_external(
+        self, req: ExternalResultsRequest, request_key: str
+    ) -> tuple[dict, bytes | None, external.Upload | None]:
+        if req.erp_json is not None:
+            try:
+                upload = json.loads(req.erp_json.removeprefix("\ufeff"))
+                erp_bytes = req.erp_json.encode("utf-8")
+            except (ValueError, RecursionError) as exc:
+                raise external.InvalidUpload(
+                    [{"field": "erp", "message": "must be valid UTF-8 JSON"}]
+                ) from exc
+            if req.upload is not None:
+                raise external.InvalidUpload(
+                    [{"field": "erp", "message": "provide just one upload"}]
+                )
+            if req.files:
+                raise external.InvalidUpload(
+                    [{"field": "files", "message": "ERP figures are supplied in the package"}]
+                )
+            return upload, erp_bytes, None
+        if isinstance(req.upload, dict) and req.upload.get("schema") == ERP_SCHEMA:
+            if req.files:
+                raise external.InvalidUpload(
+                    [{"field": "files", "message": "ERP figures are supplied in the package"}]
+                )
+            # The Worker forwards original bytes. Internal JSON envelopes carry an object.
+            return req.upload, None, None
+        simple = external.validate_upload(req.upload, hypothesis=req.hypothesis, files=req.files)
+        erp = external_erp.prepare_simple(simple, f"erp-ext-{request_key[:32]}", utc_now())
+        return erp, self._erp_bytes(erp), simple
+
+    @staticmethod
+    def _erp_bytes(erp: dict) -> bytes:
+        return (json.dumps(erp, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+    async def _external_parent_hypotheses(self, parent_id: str) -> dict[str, dict]:
+        with contextlib.suppress(RunNotFoundError, ValueError, FileNotFoundError):
+            try:
+                doc = self.store.artifacts(parent_id).read_json(8, "hypotheses.json")
+            except FileNotFoundError:
+                if self.mirror is None:
+                    return {}
+                try:
+                    await self.locate(parent_id)
+                except ServiceError as exc:
+                    if exc.status == 404:
+                        return {}
+                    raise
+                doc = self.store.artifacts(parent_id).read_json(8, "hypotheses.json")
+            return {h["id"]: h for h in doc["hypotheses"]}
+        return {}
+
+    async def _external_response(self, receipt: dict) -> dict:
+        result = []
+        for run_id in receipt["run_ids"]:
+            if not self.store.exists(run_id) and (
+                self.mirror is None or not await self.mirror.restore(run_id)
+            ):
+                raise ServiceError(503, {"code": "EXTERNAL_RUN_UNAVAILABLE"})
+            record = self.record(run_id)
+            self.store.claim_platform_id(record["platform_run_id"], run_id)
+            result.append(
+                {
+                    "run_id": record["platform_run_id"],
+                    "popper_run_id": run_id,
+                    **{k: record[k] for k in ("analysis_id", "hypothesis_id", "verdict", "topic")},
+                    "events": self.events(run_id, 0, 100),
+                }
+            )
+        return {"erp_id": receipt["erp_id"], "runs": result}
+
+    def _external_hypothesis_id(self, parent_run_id: str, offset: int, parents: dict) -> str:
+        """Allocate under the parent lock, including runs still reaching D1."""
         latest = offset
         for run_id in self.store.list_run_ids():
             record = self.record(run_id)
@@ -779,7 +903,10 @@ class RunService:
                 identifier = record.get("hypothesis_id", "")
                 if re.fullmatch(r"E[0-9]+", identifier):
                     latest = max(latest, int(identifier[1:]))
-        return f"E{latest + 1}"
+        number = latest + 1
+        while f"E{number}" in parents:
+            number += 1
+        return f"E{number}"
 
     async def _answer_experiment_gate(
         self, run_id: str, gate_id: str, body: GateAnswerRequest

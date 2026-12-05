@@ -5,7 +5,7 @@ import hashlib
 
 import pytest
 
-from idea2hypothesis.experiment import analysis, external
+from idea2hypothesis.experiment import analysis, external, external_erp
 from idea2hypothesis.experiment.evidence import build_external_evidence_pack
 from tests.fixtures.fixture_external import (
     EXAMPLES,
@@ -30,12 +30,31 @@ def test_examples() -> None:
         "consistent_in_simulation"
     )
     assert external.analyse(validate(external_example("summary-only"))).verdict == "supported"
+    for upload in (
+        raw,
+        from_csv,
+        validate(external_example("independent-raw")),
+        validate(external_example("summary-only")),
+    ):
+        erp = external_erp.convert_simple(upload, "upload-1", "2026-12-05T00:00:00Z")
+        (selection,) = external_erp.validate_erp(erp)
+        assert erp["status"] == "partial"
+        assert erp["quality"]["validation"]["warnings"]
+        observations = erp["results"]["observations"]
+        assert len(observations) == sum(
+            len(upload.data.get("values", {}).get(a, [])) for a in ("baseline", "treatment")
+        )
+        assert len(erp["execution"]["attempts"]) == len(observations)
+        mapped = external_erp.analyse_comparison(erp, selection, upload)
+        assert mapped.outcome == external.analyse(upload)
     assert {p.name for p in EXAMPLES.iterdir()} == {
         "paired-raw.json",
         "paired-raw.header.json",
         "paired-raw.csv",
         "independent-raw.json",
         "summary-only.json",
+        "erp-dropout.json",
+        "erp-fl.json",
     }
 
 

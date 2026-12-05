@@ -515,7 +515,9 @@ def validate_upload(upload: Any, *, hypothesis: Any = None, files: Any = None) -
     return Upload(normal, resolved, csv_sha256, figures)
 
 
-def bootstrap_independent(base: list[float], treat: list[float]) -> tuple[float, float]:
+def bootstrap_independent(
+    base: list[float], treat: list[float], *, level: float = analysis.CI_LEVEL
+) -> tuple[float, float]:
     """Resample each arm with replacement at its original sample size."""
     rng = random.Random(0)
     n, m = len(base), len(treat)
@@ -524,7 +526,7 @@ def bootstrap_independent(base: list[float], treat: list[float]) -> tuple[float,
         base_mean = sum(rng.choices(base, k=n)) / n
         treat_mean = sum(rng.choices(treat, k=m)) / m
         draws.append(treat_mean - base_mean)
-    return analysis.percentile_interval(sorted(draws))
+    return analysis.percentile_interval(sorted(draws), level=level)
 
 
 def _beta_fraction(a: float, b: float, x: float) -> float:
@@ -612,9 +614,9 @@ class Outcomes:
     units: list[int | str] | None
     differences: list[float] | None
     estimate: float
-    ci_low: float
-    ci_high: float
-    ci_level: float
+    ci_low: float | None
+    ci_high: float | None
+    ci_level: float | None
     ci_method: str
     n_total: int | None
     n_min: int | None
@@ -624,8 +626,8 @@ class Outcomes:
 
 
 def _descriptives(xs: list[float]) -> dict[str, Any]:
-    sd = statistics.stdev(xs)
-    if not math.isfinite(sd):
+    sd = statistics.stdev(xs) if len(xs) > 1 else None
+    if sd is not None and not math.isfinite(sd):
         raise ValueError("arm standard deviation exceeds numeric range")
     return {
         "n": len(xs),
@@ -634,41 +636,6 @@ def _descriptives(xs: list[float]) -> dict[str, Any]:
         "min": min(xs),
         "max": max(xs),
     }
-
-
-def _raw(
-    values: dict[str, Any], paired: bool
-) -> tuple[
-    dict[str, dict[str, Any]],
-    list[int | str] | None,
-    list[float] | None,
-    float,
-    float,
-    float,
-    str,
-    str | None,
-]:
-    base, treat = (values[a] for a in ARMS)
-    arms = {a: _descriptives(values[a]) for a in ARMS}
-    differences = analysis.paired_differences(values) if paired else None
-    if differences is not None and not all(map(math.isfinite, differences)):
-        raise ValueError("paired differences exceed numeric range")
-    unit_ids = values.get("units", list(range(len(base)))) if paired else None
-    degenerate = analysis.degenerate_rule(base, treat, differences or [])
-    if paired:
-        estimate = statistics.mean(differences)
-        scaled, scale = _bootstrap_scale(differences)
-        low, high = analysis.bootstrap_ci(scaled)
-        method = "percentile bootstrap of paired differences"
-    else:
-        estimate = arms["treatment"]["mean"] - arms["baseline"]["mean"]
-        scaled, scale = _bootstrap_scale(base + treat)
-        low, high = bootstrap_independent(scaled[: len(base)], scaled[len(base) :])
-        method = "percentile bootstrap of the difference in means"
-        if degenerate:
-            degenerate = degenerate.replace(" on every seed", "")
-    method += f", {analysis.BOOTSTRAP_RESAMPLES} resamples, seed 0"
-    return arms, unit_ids, differences, estimate, low * scale, high * scale, method, degenerate
 
 
 def _bootstrap_scale(xs: list[float]) -> tuple[list[float], float]:
@@ -711,58 +678,16 @@ def _verdict(
 
 
 def analyse(upload: Upload) -> Outcomes:
-    """Compute the interval and verdict from a validated upload."""
-    data = upload.data
-    paired = data["design"] == "paired"
-    level = analysis.CI_LEVEL
-    arms = units = differences = degenerate = n_total = n_min = None
-    source = "computed" if "values" in data else "author_reported"
-    try:
-        if source == "computed":
-            arms, units, differences, estimate, low, high, method, degenerate = _raw(
-                data["values"], paired
-            )
-        elif "estimate" in data["summary"]:
-            summary = data["summary"]
-            estimate, low, high, level = (summary[k] for k in _CI)
-            method = "reported by the authors"
-            n_total = summary.get("n")
-            n_min = n_total if paired else None
-        else:
-            arms = {a: {**data["summary"][a], "min": None, "max": None} for a in ARMS}
-            base, treat = (arms[a] for a in ARMS)
-            estimate = treat["mean"] - base["mean"]
-            low, high = welch_interval(base, treat)
-            method = "Welch t interval from reported n, mean and sd"
-        if arms is not None:
-            n_min = min(arms[a]["n"] for a in ARMS)
-            n_total = n_min if paired else sum(arms[a]["n"] for a in ARMS)
-        if not all(map(math.isfinite, (estimate, low, high))):
-            raise ValueError("estimate or interval exceeds numeric range")
-        if differences is not None and not math.isfinite(statistics.stdev(differences)):
-            raise ValueError("paired standard deviation exceeds numeric range")
-    except (ArithmeticError, ValueError) as exc:
-        path = "values" if source == "computed" else "summary"
-        raise InvalidUpload(
-            [{"field": path, "message": "statistics exceed numeric range"}]
-        ) from exc
-    zone = analysis.zone_from_prediction(upload.hypothesis["prediction"])
-    label, rule = _verdict(low, high, zone, data["data_origin"], paired, n_min, n_total, degenerate)
-    return Outcomes(
-        arms,
-        units,
-        differences,
-        estimate,
-        low,
-        high,
-        level,
-        method,
-        n_total,
-        n_min,
-        source,
-        label,
-        rule,
+    """Analyse a validated simple upload using its ERP representation."""
+    from idea2hypothesis.experiment.external_erp import (
+        analyse_comparison,
+        prepare_simple,
+        validate_erp,
     )
+
+    erp = prepare_simple(upload, "external-results-v1", "")
+    (selection,) = validate_erp(erp, shape_checked=True)
+    return analyse_comparison(erp, selection, upload).outcome
 
 
 def build_plan(upload: Upload, hypothesis_id: str, parent_run_id: str, outcome: Outcomes) -> dict:

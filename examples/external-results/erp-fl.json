@@ -1,0 +1,1292 @@
+{
+  "schema": "platform.experiment_result/v1",
+  "erp_id": "fl-staleness-20261202",
+  "version": 1,
+  "supersedes_version": null,
+  "status": "partial",
+  "generated_at": "2026-12-02T22:33:03Z",
+  "generated_by": "idea2hypothesis example reconstructed from the FL experiment artifacts",
+  "conventions": {
+    "timezone": "UTC",
+    "notes": []
+  },
+  "protocol": {
+    "specification": {
+      "ees_id": "fl-staleness-20261202.spec",
+      "version": 1,
+      "document_artifact_id": null,
+      "title": "Inverse-staleness weighting under correlated delays",
+      "question": "When client delay is associated with greater directional misalignment, inverse-staleness weighting will improve time-to-target more than when the same delays and misalignments are independently paired.",
+      "objective": "Compare inverse-staleness weighting with standard aggregation under correlated versus independently paired client delays and update misalignment, preserving the same marginal distributions.",
+      "population": "Asynchronous federated learning with heterogeneous client data and controlled delays; use a target and horizon specified before the comparison.",
+      "claim_kind": "descriptive",
+      "assurance_target": "E1",
+      "classification": {
+        "objectives": [
+          "comparison"
+        ],
+        "methods": [
+          "simulation"
+        ],
+        "strategy": "confirmatory",
+        "result_kinds": [
+          "empirical_finding"
+        ],
+        "templates": []
+      },
+      "units": [
+        {
+          "unit_id": "U1",
+          "name": "paired unit",
+          "definition": "",
+          "nested_in": null
+        }
+      ],
+      "factors": [],
+      "inputs": [],
+      "treatments": [
+        {
+          "treatment_id": "baseline",
+          "name": "Standard asynchronous aggregation: for each seed, train the same model on the same synthetic clients under correlated and independently paired delay–misalignment conditions, and return the correlated-minus-independent metric.",
+          "role": "baseline",
+          "model": "CPU-trained logistic model",
+          "inputs": [],
+          "grid": {}
+        },
+        {
+          "treatment_id": "treatment",
+          "name": "Inverse-staleness-weighted asynchronous aggregation: repeat those same paired conditions and return the correlated-minus-independent metric. The engine compares this with baseline using the same seed.",
+          "role": "proposed",
+          "model": "CPU-trained logistic model",
+          "inputs": [],
+          "grid": {}
+        }
+      ],
+      "metrics": [
+        {
+          "metric_id": "M1",
+          "name": "Difference between correlated-delay and independently paired restricted mean log time-to-targets; unreached runs contribute the log horizon. Treatment minus baseline is the specified difference-in-differences, in log-seconds.",
+          "definition": "",
+          "unit": "log-seconds",
+          "direction": "lower",
+          "aggregation": "mean",
+          "granularity": "unit",
+          "primary": true,
+          "valid_min": null,
+          "valid_max": null
+        }
+      ],
+      "hypotheses": [
+        {
+          "hypothesis_id": "H1",
+          "statement": "When client delay is associated with greater directional misalignment, inverse-staleness weighting will improve time-to-target more than when the same delays and misalignments are independently paired.",
+          "priority": "primary",
+          "status": "planned",
+          "reason": null,
+          "metric_ids": [
+            "M1"
+          ]
+        },
+        {
+          "hypothesis_id": "H2",
+          "statement": "With near-IID data and low but nonzero delay, inverse-staleness weighting will require more communication to reach a fixed accuracy target than standard aggregation, even if target-reaching probability by a fixed horizon is not reduced.",
+          "priority": "secondary",
+          "status": "deferred",
+          "reason": "not run in this study",
+          "metric_ids": []
+        },
+        {
+          "hypothesis_id": "H3",
+          "statement": "The relative time-to-target effect of inverse-staleness weighting versus standard aggregation will become more favorable to inverse-staleness weighting as update delays increase under fixed heterogeneous-client conditions.",
+          "priority": "secondary",
+          "status": "deferred",
+          "reason": "not run in this study",
+          "metric_ids": []
+        }
+      ],
+      "analyses": [
+        {
+          "analysis_id": "A1",
+          "analysis_class": "confirmatory",
+          "hypothesis_ids": [
+            "H1"
+          ],
+          "metric_id": "M1",
+          "estimand": "Difference-in-differences in restricted mean log time-to-target: the aware-versus-standard contrast in the correlated condition minus that contrast in the independently paired condition.",
+          "comparison": "Compare inverse-staleness weighting with standard aggregation under correlated versus independently paired client delays and update misalignment, preserving the same marginal distributions.",
+          "method": "Use paired runs with identical task, model, client data, delay and misalignment values, and training budget; estimate the interaction and confidence interval, counting non-reaching runs in the restricted-mean analysis.",
+          "interval": "percentile bootstrap of paired differences, 10000 resamples, seed 0",
+          "unit_of_analysis": "simulation seed",
+          "multiplicity": null,
+          "failure_policy": "",
+          "decision": {
+            "null_value": 0,
+            "direction": "less",
+            "min_effect": null
+          }
+        }
+      ],
+      "decision_rule": "The predicted interaction is falsified if the estimated difference-in-differences is zero or positive and its 95% confidence interval excludes negative values.",
+      "exclusion_rule": "",
+      "prior_knowledge": [],
+      "sha256": "302817bd31a2a34c8a430fce25fe144ebaabac1f4886a3860f47b3c2edc09c6f"
+    },
+    "lock": null,
+    "amendments": [],
+    "deviations": []
+  },
+  "design": {
+    "matrix_id": "fl-staleness-20261202.matrix",
+    "ees_version": 1,
+    "generation_mode": "full",
+    "jobs": [
+      {
+        "job_id": "baseline-0",
+        "treatment_id": "baseline",
+        "levels": {},
+        "seed": 0,
+        "split_id": null
+      },
+      {
+        "job_id": "baseline-1",
+        "treatment_id": "baseline",
+        "levels": {},
+        "seed": 1,
+        "split_id": null
+      },
+      {
+        "job_id": "baseline-2",
+        "treatment_id": "baseline",
+        "levels": {},
+        "seed": 2,
+        "split_id": null
+      },
+      {
+        "job_id": "baseline-3",
+        "treatment_id": "baseline",
+        "levels": {},
+        "seed": 3,
+        "split_id": null
+      },
+      {
+        "job_id": "baseline-4",
+        "treatment_id": "baseline",
+        "levels": {},
+        "seed": 4,
+        "split_id": null
+      },
+      {
+        "job_id": "baseline-5",
+        "treatment_id": "baseline",
+        "levels": {},
+        "seed": 5,
+        "split_id": null
+      },
+      {
+        "job_id": "baseline-6",
+        "treatment_id": "baseline",
+        "levels": {},
+        "seed": 6,
+        "split_id": null
+      },
+      {
+        "job_id": "baseline-7",
+        "treatment_id": "baseline",
+        "levels": {},
+        "seed": 7,
+        "split_id": null
+      },
+      {
+        "job_id": "baseline-8",
+        "treatment_id": "baseline",
+        "levels": {},
+        "seed": 8,
+        "split_id": null
+      },
+      {
+        "job_id": "baseline-9",
+        "treatment_id": "baseline",
+        "levels": {},
+        "seed": 9,
+        "split_id": null
+      },
+      {
+        "job_id": "baseline-10",
+        "treatment_id": "baseline",
+        "levels": {},
+        "seed": 10,
+        "split_id": null
+      },
+      {
+        "job_id": "baseline-11",
+        "treatment_id": "baseline",
+        "levels": {},
+        "seed": 11,
+        "split_id": null
+      },
+      {
+        "job_id": "baseline-12",
+        "treatment_id": "baseline",
+        "levels": {},
+        "seed": 12,
+        "split_id": null
+      },
+      {
+        "job_id": "baseline-13",
+        "treatment_id": "baseline",
+        "levels": {},
+        "seed": 13,
+        "split_id": null
+      },
+      {
+        "job_id": "baseline-14",
+        "treatment_id": "baseline",
+        "levels": {},
+        "seed": 14,
+        "split_id": null
+      },
+      {
+        "job_id": "baseline-15",
+        "treatment_id": "baseline",
+        "levels": {},
+        "seed": 15,
+        "split_id": null
+      },
+      {
+        "job_id": "treatment-0",
+        "treatment_id": "treatment",
+        "levels": {},
+        "seed": 0,
+        "split_id": null
+      },
+      {
+        "job_id": "treatment-1",
+        "treatment_id": "treatment",
+        "levels": {},
+        "seed": 1,
+        "split_id": null
+      },
+      {
+        "job_id": "treatment-2",
+        "treatment_id": "treatment",
+        "levels": {},
+        "seed": 2,
+        "split_id": null
+      },
+      {
+        "job_id": "treatment-3",
+        "treatment_id": "treatment",
+        "levels": {},
+        "seed": 3,
+        "split_id": null
+      },
+      {
+        "job_id": "treatment-4",
+        "treatment_id": "treatment",
+        "levels": {},
+        "seed": 4,
+        "split_id": null
+      },
+      {
+        "job_id": "treatment-5",
+        "treatment_id": "treatment",
+        "levels": {},
+        "seed": 5,
+        "split_id": null
+      },
+      {
+        "job_id": "treatment-6",
+        "treatment_id": "treatment",
+        "levels": {},
+        "seed": 6,
+        "split_id": null
+      },
+      {
+        "job_id": "treatment-7",
+        "treatment_id": "treatment",
+        "levels": {},
+        "seed": 7,
+        "split_id": null
+      },
+      {
+        "job_id": "treatment-8",
+        "treatment_id": "treatment",
+        "levels": {},
+        "seed": 8,
+        "split_id": null
+      },
+      {
+        "job_id": "treatment-9",
+        "treatment_id": "treatment",
+        "levels": {},
+        "seed": 9,
+        "split_id": null
+      },
+      {
+        "job_id": "treatment-10",
+        "treatment_id": "treatment",
+        "levels": {},
+        "seed": 10,
+        "split_id": null
+      },
+      {
+        "job_id": "treatment-11",
+        "treatment_id": "treatment",
+        "levels": {},
+        "seed": 11,
+        "split_id": null
+      },
+      {
+        "job_id": "treatment-12",
+        "treatment_id": "treatment",
+        "levels": {},
+        "seed": 12,
+        "split_id": null
+      },
+      {
+        "job_id": "treatment-13",
+        "treatment_id": "treatment",
+        "levels": {},
+        "seed": 13,
+        "split_id": null
+      },
+      {
+        "job_id": "treatment-14",
+        "treatment_id": "treatment",
+        "levels": {},
+        "seed": 14,
+        "split_id": null
+      },
+      {
+        "job_id": "treatment-15",
+        "treatment_id": "treatment",
+        "levels": {},
+        "seed": 15,
+        "split_id": null
+      }
+    ],
+    "randomization": {
+      "method": "",
+      "seeds": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ],
+      "splits": []
+    },
+    "sha256": "f2e1336c70f61e43b79cb2dfae1a754e076664d05016e53a366b8a6d08a9ccf3"
+  },
+  "execution": {
+    "started_at": "",
+    "runs": [
+      {
+        "run_id": "baseline-0",
+        "job_id": "baseline-0",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "baseline-1",
+        "job_id": "baseline-1",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "baseline-2",
+        "job_id": "baseline-2",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "baseline-3",
+        "job_id": "baseline-3",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "baseline-4",
+        "job_id": "baseline-4",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "baseline-5",
+        "job_id": "baseline-5",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "baseline-6",
+        "job_id": "baseline-6",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "baseline-7",
+        "job_id": "baseline-7",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "baseline-8",
+        "job_id": "baseline-8",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "baseline-9",
+        "job_id": "baseline-9",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "baseline-10",
+        "job_id": "baseline-10",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "baseline-11",
+        "job_id": "baseline-11",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "baseline-12",
+        "job_id": "baseline-12",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "baseline-13",
+        "job_id": "baseline-13",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "baseline-14",
+        "job_id": "baseline-14",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "baseline-15",
+        "job_id": "baseline-15",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "treatment-0",
+        "job_id": "treatment-0",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "treatment-1",
+        "job_id": "treatment-1",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "treatment-2",
+        "job_id": "treatment-2",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "treatment-3",
+        "job_id": "treatment-3",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "treatment-4",
+        "job_id": "treatment-4",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "treatment-5",
+        "job_id": "treatment-5",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "treatment-6",
+        "job_id": "treatment-6",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "treatment-7",
+        "job_id": "treatment-7",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "treatment-8",
+        "job_id": "treatment-8",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "treatment-9",
+        "job_id": "treatment-9",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "treatment-10",
+        "job_id": "treatment-10",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "treatment-11",
+        "job_id": "treatment-11",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "treatment-12",
+        "job_id": "treatment-12",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "treatment-13",
+        "job_id": "treatment-13",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "treatment-14",
+        "job_id": "treatment-14",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      },
+      {
+        "run_id": "treatment-15",
+        "job_id": "treatment-15",
+        "ees_version": 1,
+        "phase": "confirmatory",
+        "status": "completed",
+        "status_reason": null
+      }
+    ],
+    "attempts": [
+      {
+        "attempt_id": "baseline-0.0",
+        "run_id": "baseline-0",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": null,
+        "worker": null
+      },
+      {
+        "attempt_id": "baseline-1.0",
+        "run_id": "baseline-1",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": null,
+        "worker": null
+      },
+      {
+        "attempt_id": "baseline-2.0",
+        "run_id": "baseline-2",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": null,
+        "worker": null
+      },
+      {
+        "attempt_id": "baseline-3.0",
+        "run_id": "baseline-3",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": null,
+        "worker": null
+      },
+      {
+        "attempt_id": "baseline-4.0",
+        "run_id": "baseline-4",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": null,
+        "worker": null
+      },
+      {
+        "attempt_id": "baseline-5.0",
+        "run_id": "baseline-5",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": null,
+        "worker": null
+      },
+      {
+        "attempt_id": "baseline-6.0",
+        "run_id": "baseline-6",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": null,
+        "worker": null
+      },
+      {
+        "attempt_id": "baseline-7.0",
+        "run_id": "baseline-7",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": null,
+        "worker": null
+      },
+      {
+        "attempt_id": "baseline-8.0",
+        "run_id": "baseline-8",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": null,
+        "worker": null
+      },
+      {
+        "attempt_id": "baseline-9.0",
+        "run_id": "baseline-9",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": null,
+        "worker": null
+      },
+      {
+        "attempt_id": "baseline-10.0",
+        "run_id": "baseline-10",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": null,
+        "worker": null
+      },
+      {
+        "attempt_id": "baseline-11.0",
+        "run_id": "baseline-11",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": null,
+        "worker": null
+      },
+      {
+        "attempt_id": "baseline-12.0",
+        "run_id": "baseline-12",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": null,
+        "worker": null
+      },
+      {
+        "attempt_id": "baseline-13.0",
+        "run_id": "baseline-13",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": null,
+        "worker": null
+      },
+      {
+        "attempt_id": "baseline-14.0",
+        "run_id": "baseline-14",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": null,
+        "worker": null
+      },
+      {
+        "attempt_id": "baseline-15.0",
+        "run_id": "baseline-15",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": null,
+        "worker": null
+      },
+      {
+        "attempt_id": "treatment-0.0",
+        "run_id": "treatment-0",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": null,
+        "worker": null
+      },
+      {
+        "attempt_id": "treatment-1.0",
+        "run_id": "treatment-1",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": null,
+        "worker": null
+      },
+      {
+        "attempt_id": "treatment-2.0",
+        "run_id": "treatment-2",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": null,
+        "worker": null
+      },
+      {
+        "attempt_id": "treatment-3.0",
+        "run_id": "treatment-3",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": null,
+        "worker": null
+      },
+      {
+        "attempt_id": "treatment-4.0",
+        "run_id": "treatment-4",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": null,
+        "worker": null
+      },
+      {
+        "attempt_id": "treatment-5.0",
+        "run_id": "treatment-5",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": null,
+        "worker": null
+      },
+      {
+        "attempt_id": "treatment-6.0",
+        "run_id": "treatment-6",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": null,
+        "worker": null
+      },
+      {
+        "attempt_id": "treatment-7.0",
+        "run_id": "treatment-7",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": null,
+        "worker": null
+      },
+      {
+        "attempt_id": "treatment-8.0",
+        "run_id": "treatment-8",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": null,
+        "worker": null
+      },
+      {
+        "attempt_id": "treatment-9.0",
+        "run_id": "treatment-9",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": null,
+        "worker": null
+      },
+      {
+        "attempt_id": "treatment-10.0",
+        "run_id": "treatment-10",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": null,
+        "worker": null
+      },
+      {
+        "attempt_id": "treatment-11.0",
+        "run_id": "treatment-11",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": null,
+        "worker": null
+      },
+      {
+        "attempt_id": "treatment-12.0",
+        "run_id": "treatment-12",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": null,
+        "worker": null
+      },
+      {
+        "attempt_id": "treatment-13.0",
+        "run_id": "treatment-13",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": null,
+        "worker": null
+      },
+      {
+        "attempt_id": "treatment-14.0",
+        "run_id": "treatment-14",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": null,
+        "worker": null
+      },
+      {
+        "attempt_id": "treatment-15.0",
+        "run_id": "treatment-15",
+        "retry_index": 0,
+        "exit_reason": "succeeded",
+        "environment_id": null,
+        "worker": null
+      }
+    ],
+    "resource_usage": []
+  },
+  "results": {
+    "observations": [
+      {
+        "observation_id": "baseline-0.M1",
+        "run_id": "baseline-0",
+        "attempt_id": "baseline-0.0",
+        "metric_id": "M1",
+        "status": "recorded",
+        "value": 0.0
+      },
+      {
+        "observation_id": "baseline-1.M1",
+        "run_id": "baseline-1",
+        "attempt_id": "baseline-1.0",
+        "metric_id": "M1",
+        "status": "recorded",
+        "value": 0.0
+      },
+      {
+        "observation_id": "baseline-2.M1",
+        "run_id": "baseline-2",
+        "attempt_id": "baseline-2.0",
+        "metric_id": "M1",
+        "status": "recorded",
+        "value": 0.0
+      },
+      {
+        "observation_id": "baseline-3.M1",
+        "run_id": "baseline-3",
+        "attempt_id": "baseline-3.0",
+        "metric_id": "M1",
+        "status": "recorded",
+        "value": 0.0
+      },
+      {
+        "observation_id": "baseline-4.M1",
+        "run_id": "baseline-4",
+        "attempt_id": "baseline-4.0",
+        "metric_id": "M1",
+        "status": "recorded",
+        "value": 0.0
+      },
+      {
+        "observation_id": "baseline-5.M1",
+        "run_id": "baseline-5",
+        "attempt_id": "baseline-5.0",
+        "metric_id": "M1",
+        "status": "recorded",
+        "value": 0.0
+      },
+      {
+        "observation_id": "baseline-6.M1",
+        "run_id": "baseline-6",
+        "attempt_id": "baseline-6.0",
+        "metric_id": "M1",
+        "status": "recorded",
+        "value": 0.0
+      },
+      {
+        "observation_id": "baseline-7.M1",
+        "run_id": "baseline-7",
+        "attempt_id": "baseline-7.0",
+        "metric_id": "M1",
+        "status": "recorded",
+        "value": 0.0
+      },
+      {
+        "observation_id": "baseline-8.M1",
+        "run_id": "baseline-8",
+        "attempt_id": "baseline-8.0",
+        "metric_id": "M1",
+        "status": "recorded",
+        "value": 0.0
+      },
+      {
+        "observation_id": "baseline-9.M1",
+        "run_id": "baseline-9",
+        "attempt_id": "baseline-9.0",
+        "metric_id": "M1",
+        "status": "recorded",
+        "value": 0.0
+      },
+      {
+        "observation_id": "baseline-10.M1",
+        "run_id": "baseline-10",
+        "attempt_id": "baseline-10.0",
+        "metric_id": "M1",
+        "status": "recorded",
+        "value": 0.0
+      },
+      {
+        "observation_id": "baseline-11.M1",
+        "run_id": "baseline-11",
+        "attempt_id": "baseline-11.0",
+        "metric_id": "M1",
+        "status": "recorded",
+        "value": 0.0
+      },
+      {
+        "observation_id": "baseline-12.M1",
+        "run_id": "baseline-12",
+        "attempt_id": "baseline-12.0",
+        "metric_id": "M1",
+        "status": "recorded",
+        "value": 0.0
+      },
+      {
+        "observation_id": "baseline-13.M1",
+        "run_id": "baseline-13",
+        "attempt_id": "baseline-13.0",
+        "metric_id": "M1",
+        "status": "recorded",
+        "value": 0.0
+      },
+      {
+        "observation_id": "baseline-14.M1",
+        "run_id": "baseline-14",
+        "attempt_id": "baseline-14.0",
+        "metric_id": "M1",
+        "status": "recorded",
+        "value": 0.0
+      },
+      {
+        "observation_id": "baseline-15.M1",
+        "run_id": "baseline-15",
+        "attempt_id": "baseline-15.0",
+        "metric_id": "M1",
+        "status": "recorded",
+        "value": 0.0
+      },
+      {
+        "observation_id": "treatment-0.M1",
+        "run_id": "treatment-0",
+        "attempt_id": "treatment-0.0",
+        "metric_id": "M1",
+        "status": "recorded",
+        "value": 0.0
+      },
+      {
+        "observation_id": "treatment-1.M1",
+        "run_id": "treatment-1",
+        "attempt_id": "treatment-1.0",
+        "metric_id": "M1",
+        "status": "recorded",
+        "value": 0.0
+      },
+      {
+        "observation_id": "treatment-2.M1",
+        "run_id": "treatment-2",
+        "attempt_id": "treatment-2.0",
+        "metric_id": "M1",
+        "status": "recorded",
+        "value": 0.0
+      },
+      {
+        "observation_id": "treatment-3.M1",
+        "run_id": "treatment-3",
+        "attempt_id": "treatment-3.0",
+        "metric_id": "M1",
+        "status": "recorded",
+        "value": 0.0
+      },
+      {
+        "observation_id": "treatment-4.M1",
+        "run_id": "treatment-4",
+        "attempt_id": "treatment-4.0",
+        "metric_id": "M1",
+        "status": "recorded",
+        "value": 0.0
+      },
+      {
+        "observation_id": "treatment-5.M1",
+        "run_id": "treatment-5",
+        "attempt_id": "treatment-5.0",
+        "metric_id": "M1",
+        "status": "recorded",
+        "value": 0.0
+      },
+      {
+        "observation_id": "treatment-6.M1",
+        "run_id": "treatment-6",
+        "attempt_id": "treatment-6.0",
+        "metric_id": "M1",
+        "status": "recorded",
+        "value": 0.0
+      },
+      {
+        "observation_id": "treatment-7.M1",
+        "run_id": "treatment-7",
+        "attempt_id": "treatment-7.0",
+        "metric_id": "M1",
+        "status": "recorded",
+        "value": 0.0
+      },
+      {
+        "observation_id": "treatment-8.M1",
+        "run_id": "treatment-8",
+        "attempt_id": "treatment-8.0",
+        "metric_id": "M1",
+        "status": "recorded",
+        "value": 0.0
+      },
+      {
+        "observation_id": "treatment-9.M1",
+        "run_id": "treatment-9",
+        "attempt_id": "treatment-9.0",
+        "metric_id": "M1",
+        "status": "recorded",
+        "value": 0.0
+      },
+      {
+        "observation_id": "treatment-10.M1",
+        "run_id": "treatment-10",
+        "attempt_id": "treatment-10.0",
+        "metric_id": "M1",
+        "status": "recorded",
+        "value": 0.0
+      },
+      {
+        "observation_id": "treatment-11.M1",
+        "run_id": "treatment-11",
+        "attempt_id": "treatment-11.0",
+        "metric_id": "M1",
+        "status": "recorded",
+        "value": 0.0
+      },
+      {
+        "observation_id": "treatment-12.M1",
+        "run_id": "treatment-12",
+        "attempt_id": "treatment-12.0",
+        "metric_id": "M1",
+        "status": "recorded",
+        "value": 0.0
+      },
+      {
+        "observation_id": "treatment-13.M1",
+        "run_id": "treatment-13",
+        "attempt_id": "treatment-13.0",
+        "metric_id": "M1",
+        "status": "recorded",
+        "value": 0.0
+      },
+      {
+        "observation_id": "treatment-14.M1",
+        "run_id": "treatment-14",
+        "attempt_id": "treatment-14.0",
+        "metric_id": "M1",
+        "status": "recorded",
+        "value": 0.0
+      },
+      {
+        "observation_id": "treatment-15.M1",
+        "run_id": "treatment-15",
+        "attempt_id": "treatment-15.0",
+        "metric_id": "M1",
+        "status": "recorded",
+        "value": 0.0
+      }
+    ],
+    "descriptives": [],
+    "comparisons": [
+      {
+        "comparison_id": "C1",
+        "analysis_id": "A1",
+        "role": "primary",
+        "label": "Treatment minus baseline",
+        "metric_id": "M1",
+        "target_treatment_id": "treatment",
+        "control_treatment_id": "baseline",
+        "run_ids": [
+          "baseline-0",
+          "baseline-1",
+          "baseline-2",
+          "baseline-3",
+          "baseline-4",
+          "baseline-5",
+          "baseline-6",
+          "baseline-7",
+          "baseline-8",
+          "baseline-9",
+          "baseline-10",
+          "baseline-11",
+          "baseline-12",
+          "baseline-13",
+          "baseline-14",
+          "baseline-15",
+          "treatment-0",
+          "treatment-1",
+          "treatment-2",
+          "treatment-3",
+          "treatment-4",
+          "treatment-5",
+          "treatment-6",
+          "treatment-7",
+          "treatment-8",
+          "treatment-9",
+          "treatment-10",
+          "treatment-11",
+          "treatment-12",
+          "treatment-13",
+          "treatment-14",
+          "treatment-15"
+        ],
+        "excluded": [],
+        "estimate": 0.0,
+        "ci_low": 0.0,
+        "ci_high": 0.0,
+        "ci_level": 0.95,
+        "method": "percentile bootstrap of paired differences, 10000 resamples, seed 0",
+        "per_seed": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "note": "degenerate experiment: both arms gave the same constant value on every seed (metric never varied)"
+      }
+    ],
+    "checks": [],
+    "flags": [],
+    "failures": [],
+    "added_analyses": []
+  },
+  "artifacts": [],
+  "figures": [],
+  "provenance": {
+    "data": [
+      {
+        "data_id": "DATA1",
+        "name": "Synthetic binary classification with heterogeneous clients",
+        "version": "",
+        "uri": "",
+        "sha256": "",
+        "license": "",
+        "citation": "",
+        "personal_data": false,
+        "rows": 0,
+        "columns": 0,
+        "classes": {},
+        "facts": {}
+      }
+    ],
+    "code": [
+      {
+        "code_id": "CODE1",
+        "entrypoint": "experiment.py",
+        "command": "",
+        "sha256": "758963263e0a1908261e8ce6fcb98f5cbcd7bf1a0aee8e2cf27ab5afb3cecdcd"
+      }
+    ],
+    "environments": []
+  },
+  "quality": {
+    "gates": [],
+    "assurance": {
+      "target": "E1",
+      "achieved": null,
+      "unmet": [],
+      "conditions": []
+    },
+    "validation": {
+      "missing_items": [],
+      "checksum_failures": [],
+      "warnings": [
+        "Reconstructed from the archived plan, raw values and result. Protocol lock and execution environment metadata were unavailable."
+      ]
+    }
+  }
+}

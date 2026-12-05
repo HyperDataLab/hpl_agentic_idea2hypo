@@ -447,6 +447,10 @@ def _external_claims(plan: dict[str, Any], outcome: Outcomes) -> list[dict[str, 
             comparison += f" over {outcome.n_total} units"
     else:
         comparison = f"difference in means ({units})"
+    if plan.get("comparison_label"):
+        comparison = f"contrast ‘{plan['comparison_label']}’"
+    else:
+        comparison += ", treatment minus baseline,"
     attribution = ", as reported by the authors" if outcome.source == "author_reported" else ""
     unit = plan["unit"]
     label = {
@@ -460,13 +464,14 @@ def _external_claims(plan: dict[str, Any], outcome: Outcomes) -> list[dict[str, 
     facts = [
         (
             "R1.estimate",
-            f"The {comparison}, treatment minus baseline, was "
-            f"{fmt(outcome.estimate)} {unit}{attribution}.",
+            f"The {comparison} was {fmt(outcome.estimate)} {unit}{attribution}.",
         ),
         (
             "R1.ci",
             f"The {fmt(outcome.ci_level * 100)}% confidence interval was "
-            f"{fmt(outcome.ci_low)} to {fmt(outcome.ci_high)} {unit}.",
+            f"{fmt(outcome.ci_low)} to {fmt(outcome.ci_high)} {unit}."
+            if outcome.ci_level is not None
+            else "No confidence interval is available.",
         ),
         (
             "R1.verdict",
@@ -495,7 +500,12 @@ def _external_limitations(plan: dict[str, Any], outcome: Outcomes) -> list[dict[
         and outcome.n_total < 40
     ):
         facts.append(("L2.few_seeds", f"The experiment used {_external_units(plan, outcome)}."))
-    if outcome.estimate == 0 or outcome.ci_high - outcome.ci_low > 2 * abs(outcome.estimate):
+    wide = (
+        outcome.ci_high is not None
+        and outcome.ci_low is not None
+        and outcome.ci_high - outcome.ci_low > 2 * abs(outcome.estimate)
+    )
+    if outcome.estimate == 0 or wide:
         facts.append(
             (
                 "L3.wide_ci",
@@ -528,13 +538,18 @@ def build_external_evidence_pack(
     *,
     run_id: str,
     plan: dict[str, Any],
-    upload: Upload,
+    upload: Upload | None = None,
+    hypothesis: dict[str, Any] | None = None,
     outcome: Outcomes,
     result: dict[str, Any],
     uploaded_figures: list[dict[str, str]],
     cards: Sequence[dict[str, Any]] = (),
 ) -> dict[str, Any]:
     """Build evidence from the uploaded observations or the authors' statistics."""
+    if hypothesis is None:
+        if upload is None:
+            raise ValueError("the evidence pack needs a hypothesis")
+        hypothesis = upload.hypothesis
     claims = _external_claims(plan, outcome)
     tables = []
     if outcome.arms:
@@ -555,7 +570,7 @@ def build_external_evidence_pack(
         paired = {
             "n": len(outcome.differences),
             "mean": outcome.estimate,
-            "sd": statistics.stdev(outcome.differences),
+            "sd": statistics.stdev(outcome.differences) if len(outcome.differences) > 1 else None,
         }
         figures.append(
             {
@@ -565,14 +580,17 @@ def build_external_evidence_pack(
                 "caption_facts": ["Each difference is treatment minus baseline for the same unit."],
             }
         )
-    figures.append(
-        {
-            "id": "F2",
-            "kind": "estimate_ci",
-            "data": {k: result[k] for k in ("estimate", "ci_low", "ci_high", "ci_level", "zone")},
-            "caption_facts": [c["text"] for c in claims[:2]],
-        }
-    )
+    if outcome.ci_level is not None:
+        figures.append(
+            {
+                "id": "F2",
+                "kind": "estimate_ci",
+                "data": {
+                    k: result[k] for k in ("estimate", "ci_low", "ci_high", "ci_level", "zone")
+                },
+                "caption_facts": [c["text"] for c in claims[:2]],
+            }
+        )
     forbidden = (
         _FORBIDDEN
         if plan["data_origin"] == "synthetic"
@@ -595,7 +613,7 @@ def build_external_evidence_pack(
             "deviations": [],
         },
         "hypothesis": {
-            "statement": upload.hypothesis["statement"],
+            "statement": hypothesis["statement"],
             **{k: plan[k] for k in ("estimand", "prediction", "falsification_text", "zone")},
         },
         "design": {
@@ -625,7 +643,9 @@ def build_external_evidence_pack(
                     "deterministic",
                 )
             },
-            "values_sha256": digest(upload.data["values"]) if "values" in upload.data else None,
+            "values_sha256": digest(upload.data["values"])
+            if upload and "values" in upload.data
+            else None,
         },
         "tables": tables,
         "figures": figures,
@@ -633,7 +653,7 @@ def build_external_evidence_pack(
         "claims_allowed": claims,
         "claims_forbidden": [{"id": key, "text": text} for key, text in forbidden],
         "limitations_seed": _external_limitations(plan, outcome),
-        "evidence_refs": _references(upload.hypothesis, cards),
+        "evidence_refs": _references(hypothesis, cards),
         **{
             k: plan[k]
             for k in (

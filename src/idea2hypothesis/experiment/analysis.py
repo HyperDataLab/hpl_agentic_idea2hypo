@@ -62,22 +62,24 @@ def paired_differences(values: dict[str, list[Any]]) -> list[float]:
     return list(differences_by_seed(values).values())
 
 
-def bootstrap_ci(diffs: list[float], *, seed: int = 0) -> tuple[float, float]:
+def bootstrap_ci(
+    diffs: list[float], *, seed: int = 0, level: float = CI_LEVEL
+) -> tuple[float, float]:
     """Percentile bootstrap interval of the mean difference (fixed RNG, reproducible)."""
     rng = random.Random(seed)
     n = len(diffs)
     means = sorted(
         sum(diffs[rng.randrange(n)] for _ in range(n)) / n for _ in range(BOOTSTRAP_RESAMPLES)
     )
-    return percentile_interval(means)
+    return percentile_interval(means, level=level)
 
 
-def percentile_interval(means: list[float]) -> tuple[float, float]:
+def percentile_interval(means: list[float], *, level: float = CI_LEVEL) -> tuple[float, float]:
     """Use the same percentile indices for both bootstrap designs."""
-    alpha = (1 - CI_LEVEL) / 2
-    low = means[int(math.floor(alpha * BOOTSTRAP_RESAMPLES))]
-    top = int(math.ceil((1 - alpha) * BOOTSTRAP_RESAMPLES)) - 1
-    high = means[min(BOOTSTRAP_RESAMPLES - 1, top)]
+    alpha = (1 - level) / 2
+    low = means[int(math.floor(alpha * len(means)))]
+    top = int(math.ceil((1 - alpha) * len(means))) - 1
+    high = means[min(len(means) - 1, top)]
     return low, high
 
 

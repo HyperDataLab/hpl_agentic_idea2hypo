@@ -1,12 +1,75 @@
 # Upload external experiment results
 
-An `external` run records results from an experiment carried out outside the platform. It belongs to
-one completed research run and tests one existing hypothesis or a new hypothesis that the authors
-supply. It has its own platform and engine IDs and is created in the completed state. The engine
-uses trusted code for validation, analysis and the verdict. The writer reads the same plan, result
-and evidence pack paths it uses for a sandbox experiment.
+An external upload records an experiment carried out outside the platform. Its parent is a
+completed research run. The engine creates one completed `external` run for each confirmatory
+analysis with a primary comparison and mirrors the run artifacts for the writer.
 
-## Upload contract v1
+## Experiment Result Package v1
+
+Send an ERP with `schema: "platform.experiment_result/v1"` as the JSON body or as the `erp` part
+of a multipart upload. The wire types and reference checks live in the
+[Platform FE ERP type file](https://github.com/openai-scientist/ai-research-platform-fe/blob/dev/src/lib/erp/erp.ts).
+The required top-level fields are listed below. Supply the arrays even when they are empty, and
+use JSON null for nullable fields whose values are unavailable.
+
+| Part | Contents |
+| --- | --- |
+| Package identity | `schema`, `erp_id`, `version`, `supersedes_version`, `status`, `generated_at`, `generated_by`, `conventions` |
+| `protocol` | Specification with hypotheses, treatments, metrics and analyses, plus the lock, amendments and deviations |
+| `design` | Matrix, jobs and randomization with seeds and splits |
+| `execution` | Start time, runs, attempts and resource usage |
+| `results` | Observations, descriptives, comparisons, checks, flags, failures and post-lock analyses |
+| `artifacts`, `figures` | File references with checksums and chart data with source IDs |
+| `provenance` | Data, code and execution environments |
+| `quality` | Quality gates, assurance and validation |
+
+The engine rejects invalid shapes, broken references, blocked packages, and packages without a
+confirmatory primary comparison. A partial package can be uploaded with its validation items.
+Every run uses the first planned hypothesis linked by its analysis. The engine reuses a parent
+hypothesis only if both its ID and statement match `stage-08/hypotheses.json` after normalizing
+case, whitespace and punctuation in the statement. Otherwise the engine assigns the next available
+`E<n>` under that parent. The run stores the original ID as `erp_hypothesis_id`. Analyses linked to
+the same new ERP hypothesis within an upload share its assigned ID.
+
+Start with the [dropout ERP](../examples/external-results/erp-dropout.json), which yields three
+external runs, or the [federated learning ERP](../examples/external-results/erp-fl.json), which
+records one simulation and two deferred hypotheses.
+
+### ERP estimates and verdicts
+
+The engine recomputes the estimate and interval from `per_seed` differences when supplied.
+Otherwise it uses recorded observations of the comparison metric from the referenced runs.
+Complete pairs by job seed or split yield paired differences. Unpaired arms yield a difference
+in means. An interaction such as dropout analysis A2 needs its component observations, so it
+retains the author-reported statistics when only aggregate arm observations are available.
+Computation uses the percentile bootstrap with 10,000 resamples, seed 0, and the comparison's
+confidence level or 95%. `source` is `computed` or `author_reported`.
+
+For a recomputed result, the pack records both sets of statistics. An estimate discrepancy exceeds
+`1e-6 + 0.01 ? abs(reported estimate)`. An interval discrepancy exceeds the larger of `1e-6` and
+5% of the reported width at either endpoint. Discrepancies appear in the limitations, and the
+verdict uses the recomputed numbers.
+
+The decision uses the analysis's `null_value`, `direction` and optional `min_effect`. With no
+decision rule, the null is zero and the direction follows the metric. Support requires the
+entire interval on the predicted side of the null and an estimate that meets the minimum effect
+when given. An interval wholly on the opposite side yields `not_supported`. An interval
+that touches or crosses the null, a missing interval, or degenerate raw results yield
+`inconclusive`. The falsification zone includes the null and the opposite side.
+
+A data source marked `personal_data: true` makes the origin `real`. A package whose only method is
+simulation has origin `synthetic`. Otherwise, when all data sources have a public HTTP(S) URI or a
+citation, the origin is `public_dataset`. All other packages have origin `real`. A synthetic result
+uses `consistent_in_simulation`, `contradicted_in_simulation` or `inconclusive` and has
+`claim_scope: "simulation_only"`. Real and public dataset results have `claim_scope: "external_data"`.
+
+## Simple upload v1 converter
+
+The engine converts the simple JSON or JSON-plus-CSV upload to a partial ERP with one confirmatory
+analysis, one primary comparison and two arms. Raw uploads become jobs, runs, attempts and
+observations. Summary uploads carry the reported comparison and any supplied aggregate statistics.
+The converter records a warning in `quality.validation`. Free-text hypotheses always get a new
+`E<n>` under the parent.
 
 The body is a JSON object. Include either the ID of a hypothesis from the parent's
 `stage-08/hypotheses.json` or a new `hypothesis` with `statement`, `prediction` and
@@ -125,7 +188,7 @@ standard deviation. A paired design requires matching counts.
 }
 ```
 
-### CSV and figures
+### CSV and attached figures
 
 For multipart uploads, send the JSON as `upload` without `values` or `summary` and the CSV file
 as `values`. CSV is UTF-8, at most 2 MiB and 100,000 data rows. Paired CSV uses
@@ -156,7 +219,7 @@ curl -X POST "$BASE/v1/projects/$PROJECT/runs/$PARENT/external-results" \
   -F 'values=@examples/external-results/paired-raw.csv;type=text/csv'
 ```
 
-## Analysis and verdicts
+### Simple input analysis and verdicts
 
 The effect is treatment minus baseline. For paired values it is the mean of the paired differences.
 For independent values it is the difference in means. Raw values use a 95% percentile bootstrap
@@ -190,7 +253,8 @@ The engine writes these files and mirrors them to R2 under `i2h/runs/<engine run
 
 | Path | Contents |
 | --- | --- |
-| `stage-10/upload.json` | Normalised upload, with CSV converted to `values` and SHA-256 digests for the original CSV and figures |
+| `stage-10/erp.json` | Uploaded ERP JSON or the converted simple upload |
+| `stage-10/upload.json` | Simple uploads only. Normalised upload with SHA-256 digests for the original CSV and attached figures |
 | `stage-10/hypothesis.json` | Existing stage-8 hypothesis or the new hypothesis with its assigned ID |
 | `stage-10/plan.json` | Writer-compatible plan, annotated with the external design and methods |
 | `stage-12/result.json`, `stage-12/result.md` | Estimate, interval, verdict and provenance |
@@ -198,38 +262,80 @@ The engine writes these files and mirrors them to R2 under `i2h/runs/<engine run
 | `stage-12/manifest.json` | Filenames, byte counts and SHA-256 digests for stage 12 |
 | `stage-12/figures/U1.png` or `U1.svg`, etc. | Original figure bytes in upload order |
 
-`plan_hash` covers compact key-sorted UTF-8 JSON of the normalised upload record, including file
-metadata and digests. The figure bytes live in their own files. The evidence pack's `code`
-is `{"url": code_url, "tool": tool}` with null for an omitted field, or null when both fields
-are absent. Its `design` object uses `design.design` for the paired or
-independent label and `design.seeds` for raw pair IDs or index positions when available. Its
-`uploaded_figures` references the stored file, caption and digest. The verdict wording and claims
-reflect either simulation or the described data. Author-reported statistics carry a limitation
-about recomputation, and every pack discloses that the experiment ran outside the platform.
+`plan.json` includes the SHA-256 of the stored ERP bytes as `erp_sha256`. Simple uploads keep
+their original `plan_hash`, computed from compact key-sorted UTF-8 JSON of `upload.json`. Attached
+simple-upload figures have their own files, captions and digests.
+
+The evidence pack carries ERP identity, counts and assurance, the decision and recomputation,
+deferred and untested hypotheses, deviations, amendments, provenance, and figures. ERP chart data
+start at F3. F1 and F2 retain their paired-difference and estimate-interval meanings when available.
+Secondary comparisons get S IDs and never determine a verdict. The first run in protocol order
+also carries exploratory and added analyses in analysis ID order, including exploratory
+descriptives such as the dropout package's A4 course breakdown.
+
+### Limitation IDs
+
+ERP packs retain the standard applicable limitations and add the following IDs. Numbered suffixes
+are one-based positions within the corresponding ERP list. Record-ID suffixes use the ID from
+the package.
+
+| ID | Trigger |
+| --- | --- |
+| `L1.synthetic` | Synthetic data |
+| `L2.few_seeds` | Small known sample |
+| `L3.wide_ci` | Zero estimate or wide interval |
+| `L7.degenerate` | Degenerate raw outcomes |
+| `L8.author_reported` | Statistics supplied by the authors |
+| `L9.external_run` | Experiment ran outside the platform |
+| `L10.assurance_unmet.<n>` | Unmet assurance requirement |
+| `L11.assurance_condition.<n>` | Assurance condition |
+| `L12.flag.<flag_id>` | Warning or serious flag |
+| `L13.failures` | Failure counts grouped by category |
+| `L14.check.<check_id>` | Violated or unchecked assumption |
+| `L15.deviation.<deviation_id>` | Major or critical deviation |
+| `L16.recomputation_mismatch` | Computed and reported statistics differ beyond tolerance |
+| `L17.missing_item.<n>` | Partial package missing item |
+| `L18.validation_warning.<n>` | Partial package validation warning |
+| `L19.checksum_failure.<artifact_id>` | Partial package checksum failure |
 
 Platform events are `run.started`, `result.recorded`, `verdict.written`, `run.status` and
 `run.completed`. The verdict event carries a scope of `simulation` or `external_data` and maps
-the label to `supported`, `not_supported`, or `insufficient` for the UI.
+the label to `supported`, `not_supported` or `insufficient` for the UI.
 
 ## API
 
 The public Worker routes require a Firebase token and project membership.
 
 - `POST /v1/projects/:p/runs/:r/external-results` accepts `application/json` or
-  `multipart/form-data`. The parent `:r` must be a completed research run. Returns
-  `201 {"run_id":"run-…","status":"completed","verdict":"supported"}`.
-- `GET /v1/projects/:p/runs/:r/external-results` returns `{"runs":[…]}`. The equivalent list
+  `multipart/form-data` and requires a completed research parent.
+- `GET /v1/projects/:p/runs/:r/external-results` returns `{"runs":[?]}`. The equivalent list
   filter is `GET /v1/projects/:p/runs?kind=external&parent=:r`.
 - `GET /v1/projects/:p/runs/:x/artifacts/stage-12/result.json` and the other artifact paths
   serve the external run `:x`, including figures with their image content types.
 
-The service-key-protected engine route `POST /external-results` accepts `platform_run_id`,
-`callback_url`, `parent_run_id`, `parent_engine_run_id`, `hypothesis` (the resolved stage-8
-object or null), `upload` and `files`. `files.csv` is UTF-8 text and `files.figures` is an
-array of objects with `name`, `content_type`, `base64` and `caption`. The engine returns
-`201 {"popper_run_id":"i2h-ext-…","status":"completed"}` or returns the same run with `200`
-for a repeated platform ID. The Worker forwards the highest existing external hypothesis number
-in the internal `X-External-Hypothesis-Offset` header so numbering can continue after a restart.
+The POST returns HTTP 201 with the upload's ERP ID and runs in protocol order. A simple upload
+returns the same shape with one run.
+
+```json
+{
+  "erp_id": "example-erp",
+  "runs": [
+    {"run_id": "run-ext-?", "analysis_id": "A1", "hypothesis_id": "E1", "verdict": "supported"}
+  ]
+}
+```
+
+Retrying the same ERP ID and version under the same parent returns HTTP 200 with its existing
+runs. An optional `Idempotency-Key` header (1 to 128 characters) also makes an upload request
+idempotent within its parent, including simple uploads.
+
+The internal `POST /external-results` route accepts `platform_run_id` (the platform request ID),
+`callback_url`, `parent_run_id`, `parent_engine_run_id`, and either `erp_json` (the original ERP
+JSON text forwarded by the Worker) or `upload` (an ERP or a simple upload object). Simple uploads
+can include the resolved stage-8 `hypothesis` and `files` with CSV or figure attachments. The
+engine response includes each run's `popper_run_id`, topic and events for Worker registration.
+The Worker sends `inline_events: true` to register those events and sends the highest existing
+external hypothesis number in `X-External-Hypothesis-Offset`.
 
 ### Errors
 
@@ -246,6 +352,6 @@ including in summary fields. Boolean values, numeric strings and nulls are inval
 }
 ```
 
-The Worker also returns `404 hypothesis_not_found` for a missing parent hypothesis,
+The Worker also returns `404 hypothesis_not_found` for an unknown parent hypothesis ID in a simple upload,
 `409 run_not_completed` or `409 not_a_research_run` for an unsuitable parent, and
 `413 upload_too_large` for a request exceeding 8 MiB, including multipart overhead.

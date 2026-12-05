@@ -73,7 +73,7 @@ async def start_experiment(
     "/external-results",
     status_code=status.HTTP_201_CREATED,
     response_model=ExternalResultsResponse,
-    summary="Record uploaded experiment results (idempotent by platform_run_id)",
+    summary="Record an ERP's confirmatory analyses (idempotent within the parent run)",
 )
 async def external_results(
     request: Request, response: Response, service: RunService = Depends(get_service)
@@ -94,7 +94,7 @@ async def external_results(
                     }
                 ]
             )
-        state, created = await service.create_external_run(req, hypothesis_offset=int(offset))
+        state, created = await service.create_external_runs(req, hypothesis_offset=int(offset))
     except ValidationError as exc:
         errors = [
             {"field": ".".join(map(str, error["loc"])) or "body", "message": error["msg"]}
@@ -105,7 +105,7 @@ async def external_results(
     else:
         if not created:
             response.status_code = status.HTTP_200_OK
-        return ExternalResultsResponse(popper_run_id=state["popper_run_id"], status=state["status"])
+        return ExternalResultsResponse(**state)
     return JSONResponse(status_code=422, content={"error": "invalid_upload", "errors": errors})
 
 

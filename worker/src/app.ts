@@ -123,6 +123,7 @@ class HttpError extends Error {
 const ID = /^[A-Za-z0-9][A-Za-z0-9_-]{2,80}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MIRROR_PATH = /^(?!.*\.\.)[A-Za-z0-9._\-/ ]{1,300}$/;
+const ERP_SCHEMA = 'platform.experiment_result/v1';
 // Stages 01-09 (stage 1) and 10-12 (stage 2, docs/stage2-experiments.md).
 const ARTIFACT_PATH = /^stage-(0[1-9]|1[0-2])\/(?!.*\.\.)[A-Za-z0-9._\-/]{1,200}$/;
 
@@ -130,7 +131,7 @@ function cors(origin: string | null, allowed: string[]): Record<string, string> 
   if (!origin || !allowed.includes(origin)) return {};
   return {
     'Access-Control-Allow-Origin': origin,
-    'Access-Control-Allow-Headers': 'authorization, content-type, last-event-id',
+    'Access-Control-Allow-Headers': 'authorization, content-type, idempotency-key, last-event-id',
     'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
     'Access-Control-Max-Age': '600',
     Vary: 'Origin',
@@ -268,7 +269,6 @@ async function launch(
   who: Identity,
   path: string,
   fields: Record<string, unknown>,
-  engineHeaders: Record<string, string> = {},
 ): Promise<{ runId: string; engineRunId: string; status: string } | Response> {
   const runId = deps.newId();
   const stub = deps.run(runId);
@@ -278,7 +278,7 @@ async function launch(
   });
   const response = await deps.engine(path, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Service-Key': deps.engineKey, ...engineHeaders },
+    headers: { 'Content-Type': 'application/json', 'X-Service-Key': deps.engineKey },
     body: JSON.stringify({ platform_run_id: runId, callback_url: `${deps.internalBase}/runs/${runId}`, ...fields }),
   });
   if (!response.ok) {
@@ -286,7 +286,7 @@ async function launch(
       method: 'PATCH',
       body: JSON.stringify({ status: 'failed', message: `start refused (${response.status})` }),
     });
-    return path === '/external-results' && response.status === 422 ? response : relay(response);
+    return relay(response);
   }
   const started = (await response.json()) as { popper_run_id: string; status: string };
   await stub('/meta', { method: 'PATCH', body: JSON.stringify({ engineRunId: started.popper_run_id }) });
@@ -419,37 +419,53 @@ async function parseExternalUpload(request: Request) {
   const add = (field: string, message: string) => errors.push({ field, message });
   const parse = (value: string, field: string): unknown => {
     try {
-      return JSON.parse(value);
+      return JSON.parse(value.replace(/^\uFEFF/, ''));
     } catch {
       add(field, 'must be valid JSON');
     }
   };
-  const decodeJson = (buffer: ArrayBuffer, field: string): unknown => {
+  const decode = (buffer: ArrayBuffer, field: string) => {
     try {
-      return parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(buffer), field);
+      return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buffer);
     } catch {
       add(field, 'must contain UTF-8 JSON');
     }
   };
+  const readPart = async (part: string | File, field: string) =>
+    typeof part === 'string' ? part : decode(await part.arrayBuffer(), field);
   const data = await boundedUpload(request);
   const type = request.headers.get('content-type') ?? '';
   const mime = type.split(';', 1)[0]?.trim().toLowerCase();
   const files: Record<string, unknown> = {};
   let upload: unknown;
+  let erpJson: string | undefined;
   if (mime === 'application/json') {
-    upload = decodeJson(data, 'upload');
+    const raw = decode(data, 'upload');
+    if (typeof raw === 'string') {
+      upload = parse(raw, 'upload');
+      if (isObject(upload) && upload.schema === ERP_SCHEMA) erpJson = raw;
+    }
   } else if (mime === 'multipart/form-data') {
     const form = await new Response(data, { headers: { 'Content-Type': type } }).formData().catch(() => null);
     if (!form) {
       add('upload', 'must be valid multipart form data');
     } else {
-      for (const key of new Set(form.keys()))
-        if (!['upload', 'values', 'figures', 'captions'].includes(key)) add(key, 'unknown part');
-      for (const key of ['upload', 'values', 'captions'])
+      const erpPart = form.get('erp');
+      const allowed = erpPart === null ? ['upload', 'values', 'figures', 'captions'] : ['erp'];
+      for (const key of new Set(form.keys())) if (!allowed.includes(key)) add(key, 'unknown part');
+      for (const key of ['erp', 'upload', 'values', 'captions'])
         if (form.getAll(key).length > 1) add(key, 'must appear at most once');
+      if (erpPart !== null) {
+        const raw = await readPart(erpPart, 'erp');
+        if (errors.length) return json(422, { error: 'invalid_upload', errors });
+        return { erp_json: raw };
+      }
       const part = form.get('upload');
       if (part === null) add('upload', 'is required');
-      else upload = typeof part === 'string' ? parse(part, 'upload') : decodeJson(await part.arrayBuffer(), 'upload');
+      else {
+        const raw = await readPart(part, 'upload');
+        if (typeof raw === 'string') upload = parse(raw, 'upload');
+      }
       const values = form.get('values');
       if (typeof values === 'string') add('files.csv', 'must be a CSV file');
       else if (values) {
@@ -462,8 +478,8 @@ async function parseExternalUpload(request: Request) {
       }
       const figures = form.getAll('figures');
       const captionPart = form.get('captions');
-      const captions = captionPart === null ? [] : typeof captionPart === 'string'
-        ? parse(captionPart, 'captions') : decodeJson(await captionPart.arrayBuffer(), 'captions');
+      const captionJson = captionPart === null ? '[]' : await readPart(captionPart, 'captions');
+      const captions = typeof captionJson === 'string' ? parse(captionJson, 'captions') : null;
       if (!Array.isArray(captions) || captions.length !== figures.length)
         add('captions', 'provide one caption per figure');
       files.figures = await Promise.all(figures.map(async (file, i) => {
@@ -479,7 +495,26 @@ async function parseExternalUpload(request: Request) {
     throw new HttpError(415, 'unsupported_media_type', 'use application/json or multipart/form-data');
   }
   if (errors.length) return json(422, { error: 'invalid_upload', errors });
-  return { upload, files };
+  return erpJson === undefined ? { upload, files } : { erp_json: erpJson };
+}
+
+async function externalRequestId(deps: Deps, parent: RunMeta, request: Request) {
+  const key = request.headers.get('Idempotency-Key');
+  if (key === null) return deps.newId();
+  if (!key || key.length > 128) bad('Idempotency-Key must contain 1 to 128 characters');
+  const data = new TextEncoder().encode(JSON.stringify([parent.projectId, parent.runId, key]));
+  const hash = await crypto.subtle.digest('SHA-256', data);
+  return 'run-' + Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+interface ExternalRun {
+  run_id: string;
+  popper_run_id: string;
+  analysis_id: string;
+  hypothesis_id: string;
+  verdict: string;
+  topic: string;
+  events: unknown[];
 }
 
 async function startExternalResults(deps: Deps, projectId: string, who: Identity, parent: RunMeta, request: Request) {
@@ -491,35 +526,46 @@ async function startExternalResults(deps: Deps, projectId: string, who: Identity
   const hypothesis = typeof id === 'string' && HYPOTHESIS_ID.test(id) && !('hypothesis' in upload)
     ? await findHypothesis(deps, engineRunId, id) : null;
   const offset = await deps.store.externalHypothesisOffset(projectId, parent.runId);
-  const started = await launch(deps, projectId, who, '/external-results', {
-    parent_run_id: parent.runId,
-    parent_engine_run_id: engineRunId,
-    hypothesis,
-    ...parsed,
-  }, { 'X-External-Hypothesis-Offset': String(offset) });
-  if (started instanceof Response) return started;
-
-  // The engine waits for the mirror, so the writer and the response use the same result.
-  const object = await deps.bucket.get(`i2h/runs/${started.engineRunId}/stage-12/result.json`);
-  const result: unknown = object ? await object.text().then(JSON.parse).catch(() => null) : null;
-  if (started.status !== 'completed' || !isObject(result) || typeof result.hypothesis_id !== 'string'
-      || typeof result.verdict !== 'string')
-    throw new HttpError(503, 'external_result_unavailable', 'the engine result could not be read');
-  const stated = hypothesis ?? (isObject(upload.hypothesis) ? upload.hypothesis : {});
-  const topic = typeof stated.statement === 'string' ? stated.statement.trim() : result.hypothesis_id;
-  await deps.store.insertRun({
-    runId: started.runId,
-    projectId,
-    kind: 'external',
-    parentRunId: parent.runId,
-    hypothesisId: result.hypothesis_id,
-    topic: topic.slice(0, 500),
-    reviewMode: record?.review_mode ?? 'light',
-    domains: record?.domains ?? [],
-    status: started.status,
-    createdBy: who.email,
+  const requestId = await externalRequestId(deps, parent, request);
+  const response = await deps.engine('/external-results', {
+    method: 'POST', headers: {
+      'Content-Type': 'application/json', 'X-Service-Key': deps.engineKey,
+      'X-External-Hypothesis-Offset': String(offset),
+    },
+    body: JSON.stringify({
+      platform_run_id: requestId, callback_url: `${deps.internalBase}/runs/${requestId}`,
+      parent_run_id: parent.runId, parent_engine_run_id: engineRunId, hypothesis,
+      inline_events: true, ...parsed,
+    }),
   });
-  return json(201, { run_id: started.runId, status: started.status, verdict: result.verdict });
+  if (!response.ok) return response.status === 422 ? response : relay(response);
+  const batch = await response.json() as { erp_id: string; runs: ExternalRun[] };
+  for (const run of batch.runs) {
+    const stub = deps.run(run.run_id);
+    const init = await stub('/init', {
+      method: 'POST', body: JSON.stringify({ runId: run.run_id, projectId, createdBy: who.email }),
+    });
+    if (!init.ok)
+      throw new HttpError(503, 'external_result_unavailable', 'the external run could not be registered');
+    await deps.store.insertRun({
+      runId: run.run_id, projectId, kind: 'external', parentRunId: parent.runId,
+      hypothesisId: run.hypothesis_id, topic: run.topic.slice(0, 500),
+      reviewMode: record?.review_mode ?? 'light', domains: record?.domains ?? [],
+      status: 'completed', createdBy: who.email,
+    });
+    const events = await stub('/events', { method: 'POST', body: JSON.stringify({ events: run.events }) });
+    const meta = await stub('/meta', {
+      method: 'PATCH', body: JSON.stringify({ engineRunId: run.popper_run_id, status: 'completed' }),
+    });
+    if (!events.ok || !meta.ok)
+      throw new HttpError(503, 'external_result_unavailable', 'the external run events could not be registered');
+  }
+  return json(response.status, {
+    erp_id: batch.erp_id,
+    runs: batch.runs.map(({ run_id, analysis_id, hypothesis_id, verdict }) => ({
+      run_id, analysis_id, hypothesis_id, verdict,
+    })),
+  });
 }
 
 async function runState(deps: Deps, meta: RunMeta & { lastSeq: number }) {

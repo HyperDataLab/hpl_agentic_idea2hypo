@@ -311,7 +311,8 @@ export class Store {
       .prepare(
         `INSERT INTO runs (id, project_id, kind, parent_run_id, hypothesis_id, topic, review_mode, domains, status,
            created_by, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ${run.kind === 'external' ? 'ON CONFLICT(id) DO NOTHING' : ''}`,
       )
       .bind(
         run.runId,

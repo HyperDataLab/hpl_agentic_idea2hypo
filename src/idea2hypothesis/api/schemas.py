@@ -174,14 +174,26 @@ class ExternalResultsRequest(BaseModel):
     callback_url: str
     parent_run_id: str = Field(min_length=1, max_length=128)
     parent_engine_run_id: str = Field(min_length=1, max_length=128)
-    hypothesis: Any
-    upload: Any
+    hypothesis: Any = None
+    upload: Any = None
+    erp_json: str | None = None
     files: Any = Field(default_factory=dict)
+    inline_events: bool = False
+
+
+class ExternalResultRun(BaseModel):
+    run_id: str
+    popper_run_id: str
+    analysis_id: str
+    hypothesis_id: str
+    verdict: str
+    topic: str
+    events: list[dict[str, Any]]
 
 
 class ExternalResultsResponse(BaseModel):
-    popper_run_id: str
-    status: ApiStatus
+    erp_id: str
+    runs: list[ExternalResultRun]
 
 
 class RunCreateResponse(BaseModel):

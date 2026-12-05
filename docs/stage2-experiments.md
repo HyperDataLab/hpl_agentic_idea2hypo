@@ -216,6 +216,9 @@ A reader must check `schema_version == 1` and `kind == "evidence_pack"` and othe
 * `POST /experiments` `{platform_run_id, callback_url, parent_run_id, parent_engine_run_id, hypothesis, topic, llm}`
   → `201 {popper_run_id, status}` (`200` when the platform id already exists). `hypothesis` is the stage-8 hypothesis object (the Worker reads it from
   R2 `i2h/runs/<parent engine run>/stage-08/hypotheses.json`).
+* `POST /external-results` records ERP v1 uploads and converts simple uploads into ERP. It returns
+  `erp_id` and `runs`, with platform and engine IDs, analysis ID, hypothesis ID, verdict and events
+  for each completed run. A retry returns HTTP 200 with the existing runs.
 * State, events, pause, resume, cancel and gate answers use the existing `/runs/{id}…` routes.
 * Plan gate: `gate.opened` with `kind: "plan"` (the gate carries `plan`, the whole plan.json), options
   `approve` / `reject`. `approve` locks the plan (`plan.locked`, then `run.status` running). `reject`
@@ -228,6 +231,12 @@ A reader must check `schema_version == 1` and `kind == "evidence_pack"` and othe
   `:r` must be a completed stage-1 run of the project. D1 `runs` gains `kind` (`research` |
   `experiment`), `parent_run_id`, `hypothesis_id` (migration `0002_experiment_runs.sql`).
 * `GET /v1/projects/:p/runs?kind=experiment&parent=<run>`.
+* `POST /v1/projects/:p/runs/:r/external-results` accepts ERP v1 as JSON or as a multipart `erp`
+  part, and accepts the simple upload format through a converter. It returns HTTP 201 with
+  `{erp_id, runs: [{run_id, analysis_id, hypothesis_id, verdict}]}`. Each confirmatory analysis
+  with a primary comparison creates one completed D1 run of kind `external`. Repeated uploads
+  return HTTP 200. See [external results](external-results.md) for validation and idempotency.
+* `GET /v1/projects/:p/runs/:r/external-results` lists the parent's external runs.
 * Everything else (`/runs/:x`, `/events`, `/gates/:g`, `/artifacts/stage-1N/...`) is unchanged; the
   artifact pattern accepts stages 01 to 12.
 

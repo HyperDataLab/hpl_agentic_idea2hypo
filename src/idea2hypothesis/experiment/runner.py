@@ -11,7 +11,8 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
-from idea2hypothesis.experiment import analysis, design, external
+from idea2hypothesis.experiment import analysis, design, external, external_erp
+from idea2hypothesis.experiment.erp_evidence import add_erp_evidence
 from idea2hypothesis.experiment.evidence import (
     build_evidence_pack,
     build_external_evidence_pack,
@@ -274,14 +275,23 @@ def write_external_artifacts(
     store: RunStore,
     run_id: str,
     record: dict[str, Any],
-    upload: external.Upload,
-    outcome: external.Outcomes,
+    erp: dict,
+    erp_bytes: bytes,
+    mapped: external_erp.ComparisonResult,
+    simple: external.Upload | None,
+    *,
+    first: bool,
 ) -> None:
     art = store.artifacts(run_id)
-    plan = external.build_plan(upload, record["hypothesis_id"], record["parent_run_id"], outcome)
-    result = external.build_result(plan, outcome)
+    plan = external_erp.build_plan(
+        erp, record["erp_sha256"], mapped, record["hypothesis"], record["parent_run_id"], simple
+    )
+    result = {
+        **external.build_result(plan, mapped.outcome),
+        **{k: plan[k] for k in ("erp_id", "analysis_id", "comparison_id", "erp_hypothesis_id")},
+    }
     figures = []
-    for i, figure in enumerate(upload.figures, 1):
+    for i, figure in enumerate(simple.figures if simple else (), 1):
         identifier = f"U{i}"
         name = f"figures/{identifier}.{figure.extension}"
         write_bytes_atomic(art.path(ANALYSIS_STAGE, name), figure.data)
@@ -296,13 +306,17 @@ def write_external_artifacts(
     pack = build_external_evidence_pack(
         run_id=run_id,
         plan=plan,
-        upload=upload,
-        outcome=outcome,
+        upload=simple,
+        hypothesis=record["hypothesis"],
+        outcome=mapped.outcome,
         result=result,
         uploaded_figures=figures,
         cards=parent_cards(store, record),
     )
-    art.write_json(PLAN_STAGE, "upload.json", upload.record())
+    add_erp_evidence(pack, erp, mapped, first=first)
+    write_bytes_atomic(art.path(PLAN_STAGE, "erp.json"), erp_bytes)
+    if simple:
+        art.write_json(PLAN_STAGE, "upload.json", simple.record())
     art.write_json(PLAN_STAGE, "hypothesis.json", record["hypothesis"])
     art.write_json(PLAN_STAGE, "plan.json", plan)
     art.write_json(ANALYSIS_STAGE, "result.json", result)
