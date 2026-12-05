@@ -257,8 +257,13 @@ def _claims(plan: dict[str, Any], result: dict[str, Any]) -> list[dict[str, str]
 
 def _limitations(result: dict[str, Any], params_status: str) -> list[dict[str, str]]:
     facts = [("L1.synthetic", "The experiment used synthetic data in a simulation.")]
-    if result["n_paired"] < 20:
-        facts.append(("L2.few_seeds", f"Only {result['n_paired']} seeds yielded paired values."))
+    paired, planned = result["n_paired"], result.get("n_seeds")
+    if isinstance(planned, int) and paired < planned:
+        facts.append(
+            ("L2.few_seeds", f"Only {paired} of the {planned} planned seeds yielded paired values.")
+        )
+    elif paired < 20:
+        facts.append(("L2.few_seeds", f"The experiment used {paired} paired seeds."))
     estimate = result["estimate"]
     if estimate is not None and (
         estimate == 0 or result["ci_high"] - result["ci_low"] > 2 * abs(estimate)
