@@ -30,6 +30,9 @@ AGENT_VOICES = '{"pi":"pNInz6obpgDQGcFmaJgB","librarian":"EXAVITQu4vr4xnSDxMaL",
 # them from GET /internal/settings/sources and tries the env ones above last. 0003 needs, once:
 #   npx wrangler d1 migrations apply i2h --remote
 #   npx wrangler secret put ELEVENLABS_API_KEY   optional, audio for the step explanations
+# The lab's shared 9router model (endpoint, key, model) is set in the app, Settings › Language model (D1 table
+# shared_llm, migration 0004; apply it as above). writer-worker reads it through the SharedLlm RPC entrypoint
+# (src/index.ts) over its service binding SHARED_LLM, so deploy this Worker before writer-worker.
 
 # The lab's shared bucket: this Worker writes under i2h/ and reads Paper Fetch Hub's papers/.
 # Projects, members and run records. Created 2026-11-20 on the HyperDataLab account (APAC). After a new migration:

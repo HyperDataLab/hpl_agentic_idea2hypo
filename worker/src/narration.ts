@@ -9,12 +9,14 @@
 // script is written from it alone, and numbers the model wrote that the digest does not hold are sent back
 // once for correction, then the sentences holding them are dropped.
 // The person's LLM key comes in `llm` like a run start and is never stored, hashed into a key or logged.
+// Without a key of their own, the lab's shared model (Settings › Language model) is used when it is set.
 // Cache (R2, outside the run folder the engine mirrors):
 //   i2h/narration/<runId>/<scriptKey>.json   script; key = hash of mode, stage, digest and prompt version
 //   i2h/narration/<runId>/<stage>/<mode>/<voiceId>/<NN>-<speaker>-<hash>.mp3   one line, made only when the
 //                                            person turns audio on; hash = model, voice and text
 //   i2h/narration/voices/<name>.txt          a voice name resolved to its ElevenLabs id
 import type { Bucket } from './app';
+import { hasOwnKey } from './sharedLlm';
 
 export interface NarrationDeps {
   bucket: Bucket;
@@ -28,6 +30,8 @@ export interface NarrationDeps {
   narratorVoice: string;
   /** Default voice per agent role (id or name); a role without one speaks with the narrator's voice. */
   agentVoices: Record<string, string>;
+  /** The lab's shared model (sharedLlm.ts) when stored and enabled; used only when the body's llm has no key. */
+  sharedLlm?: () => Promise<unknown>;
 }
 
 const PROMPT_VERSION = 'v1';
@@ -305,7 +309,8 @@ async function writeScript(deps: NarrationDeps, runId: string, request: Request)
     return json(200, { script_key: scriptKey, ...script, cached: true, tts: Boolean(deps.elevenLabsKey) });
   }
 
-  const llm = parseLlm(body.llm);
+  // A personal key wins, even a malformed one (it answers 400 rather than quietly using the lab's key).
+  const llm = parseLlm(hasOwnKey(body.llm) ? body.llm : await deps.sharedLlm?.());
   if (!llm) return fail(400, 'llm_required', 'Set your LLM endpoint, model and key in Settings to write the explanation.');
   const speakers = new Set(['narrator', ...cast]);
   const allowed = allowedNumbers(body.digest);

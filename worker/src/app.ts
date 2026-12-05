@@ -19,16 +19,31 @@
 //   GET  /v1/settings/sources                      literature sources with their accounts (keys only as a hint)
 //   POST /v1/settings/sources/:source/accounts     add an account (API key / email)
 //   PATCH|DELETE /v1/settings/sources/:source/accounts/:id
+//   GET|PUT|DELETE /v1/settings/llm                the lab's shared model (key only as a hint; sharedLlm.ts)
+//   POST /v1/settings/llm/test                     one tiny chat completion with the stored (or given) settings
+// A run start, experiment, resume, gate answer or narration whose `llm` has no key gets the shared model filled
+// in when it is stored and enabled; a personal key always wins.
 // Internal routes (the engine container; X-Service-Key = ENGINE_KEY):
 //   POST /internal/runs/:r/events                  event delivery (DeliveryManager)
 //   GET|PUT /internal/runs/:engineRunId/files[/<path>]   run-file mirror in R2
 //   *    /internal/runs/:r/lab/<route>             lab services with the newest token of the run
 //   POST /internal/runs/:r/sandbox/exec            run experiment code in the run's SandboxContainer
 //   GET  /internal/settings/sources                the enabled source accounts, keys included, in rotation order
+// writer-worker reads the shared model through the SharedLlm RPC entrypoint (index.ts), never over HTTP.
 import { emailAllowed, sameSecret, NotAllowedError, type Identity } from './auth';
 import { doiKey } from './doiKey';
 import { FINISHED, type RunMeta } from './runLog';
 import { narrationRoute, type NarrationDeps } from './narration';
+import {
+  MAX_BASE_URL,
+  MAX_LLM_KEY,
+  MAX_MODEL,
+  MODEL_ROLES,
+  publicSharedLlm,
+  resolveLlm,
+  sharedLlmSettings,
+  validBaseUrl,
+} from './sharedLlm';
 import {
   MAX_ACCOUNTS_PER_SOURCE,
   MAX_API_KEY,
@@ -87,7 +102,11 @@ export interface Deps {
   wait?(ms: number): Promise<void>;
   keepEngineAwake?(): void;
   /** Spoken explanations of a run's steps (narration.ts); absent, the routes answer 404. */
-  narration?: Omit<NarrationDeps, 'bucket'>;
+  narration?: Omit<NarrationDeps, 'bucket' | 'sharedLlm'>;
+  /** Outbound fetch for POST /v1/settings/llm/test (the shared model's endpoint); absent, that route answers 503. */
+  fetch?: typeof fetch;
+  /** How long the model test waits; 20 s by default. */
+  llmTestTimeoutMs?: number;
 }
 
 class HttpError extends Error {
@@ -112,7 +131,7 @@ function cors(origin: string | null, allowed: string[]): Record<string, string> 
   return {
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Headers': 'authorization, content-type, last-event-id',
-    'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
     'Access-Control-Max-Age': '600',
     Vary: 'Origin',
   };
@@ -280,6 +299,8 @@ async function startRun(deps: Deps, projectId: string, who: Identity, request: R
   const runCase = body.case === undefined || body.case === null ? undefined : parseCase(body.case);
   const fields: Record<string, unknown> = {};
   for (const key of RUN_FIELDS) if (key in body) fields[key] = body[key];
+  const llm = await resolveLlm(deps.store, body.llm);
+  if (llm !== undefined) fields.llm = llm;
   if (runCase) fields.case = runCase;
   const started = await launch(deps, projectId, who, '/runs', fields);
   if (started instanceof Response) return started;
@@ -325,12 +346,13 @@ async function startExperiment(deps: Deps, projectId: string, who: Identity, par
   if (parent.status !== 'completed' || !parent.engineRunId)
     throw new HttpError(409, 'run_not_completed', 'the run has not completed');
   const hypothesis = await findHypothesis(deps, parent.engineRunId, hypothesisId);
+  const llm = await resolveLlm(deps.store, body.llm);
   const started = await launch(deps, projectId, who, '/experiments', {
     parent_run_id: parent.runId,
     parent_engine_run_id: parent.engineRunId,
     hypothesis,
     topic: record?.topic ?? '',
-    ...(body.llm !== undefined ? { llm: body.llm } : {}),
+    ...(llm !== undefined ? { llm } : {}),
   });
   if (started instanceof Response) return started;
   const statement = typeof hypothesis.statement === 'string' ? hypothesis.statement.trim() : '';
@@ -392,6 +414,10 @@ async function control(deps: Deps, meta: RunMeta, action: string, request: Reque
     : `/runs/${meta.engineRunId}/${action}`;
   const allowed = gateId ? ['option_id', 'dropped', 'note', 'llm'] : action === 'resume' ? ['llm'] : [];
   const forward = Object.fromEntries(Object.entries(body).filter(([key]) => allowed.includes(key)));
+  if (allowed.includes('llm')) {
+    const llm = await resolveLlm(deps.store, forward.llm);
+    if (llm !== undefined) forward.llm = llm;
+  }
   return relay(
     await deps.engine(path, {
       method: 'POST',
@@ -604,6 +630,135 @@ async function sourceAccountsForEngine(deps: Deps): Promise<Response> {
   return json(200, { sources });
 }
 
+// ---------------------------------------------------------------------------------------------------
+// The shared model (lab-wide setting)
+// ---------------------------------------------------------------------------------------------------
+
+function llmText(body: Record<string, unknown>, field: string, max: number): string | undefined {
+  const value = body[field];
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string') invalid(`${field} must be text`);
+  const trimmed = value.trim();
+  if (trimmed.length > max) invalid(`${field} is longer than ${max} characters`);
+  return trimmed;
+}
+
+function checkedBaseUrl(value: string): string {
+  if (!validBaseUrl(value)) invalid('base_url must be an https URL (or http://localhost) without credentials or query');
+  return value.replace(/\/+$/, '');
+}
+
+function checkedKey(value: string): string {
+  if (!API_KEY.test(value)) invalid('api_key must be printable characters without spaces');
+  return value;
+}
+
+/** {theorist?, methodologist?, skeptic?, judge?}: a model name per agent; "" leaves the agent on `model`. */
+function checkedRoleModels(value: unknown): Record<string, string> {
+  if (!isObject(value)) return invalid('role_models must be an object');
+  const roles: Record<string, string> = {};
+  for (const [role, model] of Object.entries(value)) {
+    if (!(MODEL_ROLES as readonly string[]).includes(role)) invalid(`role_models keys are ${MODEL_ROLES.join(', ')}`);
+    if (model === null) continue;
+    if (typeof model !== 'string') invalid(`role_models.${role} must be text`);
+    const trimmed = model.trim();
+    if (trimmed.length > MAX_MODEL) invalid(`role_models.${role} is longer than ${MAX_MODEL} characters`);
+    if (trimmed) roles[role] = trimmed;
+  }
+  return roles;
+}
+
+/**
+ * The settings a PUT or a test asks for, over the stored ones: a field left out (or an empty api_key) keeps the
+ * stored value. The stored key never goes to another endpoint: a new base_url needs its key in the same body.
+ */
+async function llmSettingsFrom(deps: Deps, body: Record<string, unknown>) {
+  const stored = await deps.store.getSharedLlm();
+  const given = llmText(body, 'base_url', MAX_BASE_URL);
+  const baseUrl = given ? checkedBaseUrl(given) : stored?.base_url;
+  if (!baseUrl) invalid('base_url is required');
+  const model = llmText(body, 'model', MAX_MODEL) || stored?.model;
+  if (!model) invalid('model is required');
+  const givenKey = llmText(body, 'api_key', MAX_LLM_KEY);
+  let apiKey: string;
+  if (givenKey) apiKey = checkedKey(givenKey);
+  else if (!stored?.api_key) return invalid('api_key is required: no key is stored');
+  else if (stored.base_url !== baseUrl) return invalid('api_key is required when base_url changes');
+  else apiKey = stored.api_key;
+  const roleModels =
+    body.role_models === undefined || body.role_models === null
+      ? (stored?.role_models ?? {})
+      : checkedRoleModels(body.role_models);
+  if (body.enabled !== undefined && typeof body.enabled !== 'boolean') invalid('enabled must be true or false');
+  const enabled = (body.enabled as boolean | undefined) ?? stored?.enabled ?? true;
+  return { base_url: baseUrl, api_key: apiKey, model, role_models: roleModels, enabled };
+}
+
+/** One tiny chat completion; the answer names only the upstream status, never its body (it can echo the key). */
+async function testLlm(deps: Deps, settings: { base_url: string; api_key: string; model: string }) {
+  if (!deps.fetch) throw new HttpError(503, 'not_available', 'model tests are not available here');
+  const timeoutMs = deps.llmTestTimeoutMs ?? 20_000;
+  let response: Response;
+  try {
+    response = await deps.fetch(`${settings.base_url}/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${settings.api_key}` },
+      body: JSON.stringify({
+        model: settings.model,
+        messages: [{ role: 'user', content: 'Reply with OK.' }],
+        // Streamed and without max_tokens, as the engine and narration ask 9router: reasoning models refuse
+        // max_tokens, and some routes answer only streamed.
+        stream: true,
+      }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (error) {
+    const timedOut = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+    return {
+      ok: false,
+      model: settings.model,
+      error: timedOut ? `timed out after ${Math.round(timeoutMs / 1000)} s` : 'the endpoint could not be reached',
+    };
+  }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    return { ok: false, model: settings.model, error: `the endpoint answered ${response.status}` };
+  }
+  // A chat answer has `choices`: streamed as `data:` lines, or as one JSON body by an endpoint that does not stream.
+  const raw = await response.text().catch(() => '');
+  let answered = /^data:\s*\{/m.test(raw);
+  try {
+    answered ||= Array.isArray((JSON.parse(raw) as { choices?: unknown }).choices);
+  } catch {
+    // not JSON: answered only if it was a stream
+  }
+  return answered
+    ? { ok: true, model: settings.model }
+    : { ok: false, model: settings.model, error: 'the endpoint did not answer like an OpenAI-compatible chat API' };
+}
+
+async function sharedLlmRoute(deps: Deps, request: Request, rest: string[]): Promise<Response> {
+  const who = await caller(deps, request);
+  if (rest.length === 1 && rest[0] === 'test') {
+    if (request.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
+    const body = request.headers.get('content-type')?.includes('json') ? await readJson(request) : {};
+    return json(200, await testLlm(deps, await llmSettingsFrom(deps, body)));
+  }
+  if (rest.length) throw new HttpError(404, 'not_found');
+  if (request.method === 'GET') return json(200, publicSharedLlm(await deps.store.getSharedLlm()));
+  if (request.method === 'DELETE') {
+    await deps.store.deleteSharedLlm();
+    return new Response(null, { status: 204 });
+  }
+  if (request.method !== 'PUT') throw new HttpError(405, 'method_not_allowed');
+  const body = await readJson(request);
+  // PUT names the endpoint and model itself; only the key (and role_models, enabled) may be left out.
+  if (!llmText(body, 'base_url', MAX_BASE_URL)) invalid('base_url is required');
+  if (!llmText(body, 'model', MAX_MODEL)) invalid('model is required');
+  await deps.store.putSharedLlm(await llmSettingsFrom(deps, body), who.email);
+  return json(200, publicSharedLlm(await deps.store.getSharedLlm()));
+}
+
 async function publicRoute(deps: Deps, request: Request, parts: string[]): Promise<Response> {
   // parts: ['v1', 'projects', p?, 'runs' | 'members'?, r?, action?, gateId?]
   const [, , projectId, runs, runId, action, ...rest] = parts;
@@ -648,7 +803,12 @@ async function publicRoute(deps: Deps, request: Request, parts: string[]): Promi
   if (action === 'experiments' && request.method === 'POST' && !rest.length)
     return startExperiment(deps, projectId, who, meta, request);
   if (action === 'narration' && deps.narration)
-    return narrationRoute({ ...deps.narration, bucket: deps.bucket }, runId, rest, request);
+    return narrationRoute(
+      { ...deps.narration, bucket: deps.bucket, sharedLlm: () => sharedLlmSettings(deps.store) },
+      runId,
+      rest,
+      request,
+    );
   if (request.method === 'POST' && (action === 'pause' || action === 'resume' || action === 'cancel'))
     return control(deps, meta, action, request);
   if (request.method === 'POST' && action === 'gates' && rest.length === 1 && rest[0])
@@ -837,6 +997,8 @@ export async function handle(deps: Deps, request: Request): Promise<Response> {
     else if (parts[0] === 'v1' && parts[1] === 'projects') response = await publicRoute(deps, request, parts);
     else if (parts[0] === 'v1' && parts[1] === 'settings' && parts[2] === 'sources')
       response = await sourceSettings(deps, request, parts.slice(3));
+    else if (parts[0] === 'v1' && parts[1] === 'settings' && parts[2] === 'llm')
+      response = await sharedLlmRoute(deps, request, parts.slice(3));
     else if (url.pathname === '/health') response = json(200, { status: 'ok' });
     else throw new HttpError(404, 'not_found');
   } catch (error) {

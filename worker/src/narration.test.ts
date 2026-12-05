@@ -118,6 +118,19 @@ describe('narration routes', () => {
     expect(((await res.json()) as { error: string }).error).toBe('llm_required');
   });
 
+  it('uses the shared model only when the body has no key of its own', async () => {
+    const shared = { base_url: 'https://lab.example/v1', api_key: 'sk-lab', model: 'lab' };
+    const { d, calls } = deps([reply([{ speaker: 'narrator', text: 'Mở đầu.' }])]);
+    d.sharedLlm = async () => shared;
+    // A personal key wins, even with a bad endpoint: no quiet switch to the lab's key.
+    const bad = await narrationRoute(d, 'run-1', [], post({ stage_key: 'screen', mode: 'explain', digest: DIGEST, llm: { ...LLM, base_url: 'http://x.example' } }));
+    expect(((await bad.json()) as { error: string }).error).toBe('llm_required');
+    expect(calls).toHaveLength(0);
+    const res = await narrationRoute(d, 'run-1', [], post({ stage_key: 'screen', mode: 'explain', digest: DIGEST }));
+    expect(res.status).toBe(201);
+    expect(calls.map((c) => c.url)).toEqual(['https://lab.example/v1/chat/completions']);
+  });
+
   it('answers tts_not_configured without the ElevenLabs secret, and makes audio per segment with it', async () => {
     const segments = [
       { speaker: 'narrator', text: 'Mở đầu.' },
