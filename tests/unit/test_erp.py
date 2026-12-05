@@ -288,3 +288,19 @@ def test_decision_boundary_minimum_and_missing_interval() -> None:
     with pytest.raises(InvalidUpload, match="invalid external results upload") as error:
         external_erp.validate_erp(erp)
     assert error.value.errors[0]["field"] == "results.comparisons"
+
+
+def test_method_description_reads_as_sentences() -> None:
+    text = external_erp._method_description(
+        {
+            "method": "Paired runs, counting non-reaching runs.",
+            "comparison": "Aware versus standard aggregation.",
+            "unit_of_analysis": "simulation seed",
+            "interval": "percentile bootstrap, seed 0",
+        }
+    )
+    assert text == (
+        "Paired runs, counting non-reaching runs. Aware versus standard aggregation. "
+        "Unit of analysis: simulation seed."
+    )
+    assert ".." not in text and "bootstrap" not in text

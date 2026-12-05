@@ -810,6 +810,14 @@ def parent_hypothesis(hypothesis: dict, parent_hypotheses: dict[str, dict]) -> d
     return None
 
 
+def _method_description(analysis: dict) -> str:
+    """Method and comparison as sentences, then the unit (the interval is the CI method)."""
+    parts = [analysis.get("method"), analysis.get("comparison")]
+    if analysis.get("unit_of_analysis"):
+        parts.append(f"Unit of analysis: {analysis['unit_of_analysis']}")
+    return " ".join(f"{p.strip().rstrip('.')}." for p in parts if isinstance(p, str) and p.strip())
+
+
 def _decision_text(mapped: ComparisonResult) -> dict[str, str]:
     direction, null = mapped.decision["direction"], mapped.decision["null_value"]
     op, other = (">", "below") if direction == "greater" else ("<", "above")
@@ -872,9 +880,7 @@ def build_plan(
             "dataset_description": dataset,
             "code_url": code_url,
             "tool": None,
-            "method_description": ". ".join(
-                spec[k] for k in ("method", "comparison", "unit_of_analysis", "interval") if spec[k]
-            ),
+            "method_description": _method_description(spec),
         }
     return {
         **plan,
