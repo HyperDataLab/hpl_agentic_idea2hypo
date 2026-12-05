@@ -8,7 +8,7 @@ account_id = "124949a79dc6c5894bc492942593cb51"
 # Firebase only verifies sign-in tokens now; projects and runs are in D1.
 FIREBASE_PROJECT_ID = "hyperdatalab-idea2hypo"
 ALLOWED_DOMAIN = "hyperdatalab.org"
-ALLOWED_ORIGINS = "https://hyperdatalab-idea2hypo.web.app,https://hyperdatalab-idea2hypo.firebaseapp.com,http://localhost:3000,http://localhost:5000"
+ALLOWED_ORIGINS = "https://agent.hyperdatalab.org,https://hyperdatalab-idea2hypo.web.app,https://hyperdatalab-idea2hypo.firebaseapp.com,http://localhost:3000,http://localhost:5000"
 PAPERLAB_WORKER_URL = "https://paperlab-pdf-worker.hyperdatalab.workers.dev"
 # How the engine container reaches this Worker (event delivery, run-file mirror, lab routes).
 INTERNAL_BASE_URL = "https://i2h-worker.hyperdatalab.workers.dev/internal"
