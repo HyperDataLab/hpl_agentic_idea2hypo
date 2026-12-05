@@ -485,7 +485,7 @@ def erp_counts(erp: dict) -> dict:
     }
 
 
-def check_erp(erp: dict) -> list[str]:
+def check_erp(erp: dict, *, external_results: bool = False) -> list[str]:
     """Port of checkErp. Call after validating the wire shape."""
     problems: list[str] = []
 
@@ -524,8 +524,12 @@ def check_erp(erp: dict) -> list[str]:
     observations = ids("observation", results["observations"])
     descriptives = ids("descriptive", results["descriptives"])
     comparisons = ids("comparison", results["comparisons"])
-    checks = ids("check", results["checks"])
-    deviations = ids("deviation", protocol["deviations"])
+    if external_results:
+        checks = {c["check_id"] for c in results["checks"]}
+        deviations = {d["deviation_id"] for d in protocol["deviations"]}
+    else:
+        checks = ids("check", results["checks"])
+        deviations = ids("deviation", protocol["deviations"])
     artifacts = ids("artifact", erp["artifacts"])
     environments = ids("environment", erp["provenance"]["environments"])
     everything = {
@@ -583,9 +587,10 @@ def check_erp(erp: dict) -> list[str]:
         if a["analysis_class"] == "confirmatory"
         for h in a["hypothesis_ids"]
     }
-    for h in planned:
-        if h not in tested:
-            problems.append(f"primary hypothesis {h} has no confirmatory analysis")
+    if not external_results:
+        for h in planned:
+            if h not in tested:
+                problems.append(f"primary hypothesis {h} has no confirmatory analysis")
     known("specification", "artifact", [spec["document_artifact_id"]], artifacts)
 
     if design["ees_version"] not in versions:

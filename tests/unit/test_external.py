@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import statistics
 
 import pytest
 
@@ -125,6 +126,16 @@ def test_csv_limits() -> None:
         assert error.value.errors[0]["field"] == "files.csv"
 
 
+def test_json_values_limit_is_per_arm() -> None:
+    body = external_example("independent-raw")
+    body["values"] = {"baseline": [1] * 100_000, "treatment": [2] * 100_001}
+    with pytest.raises(external.InvalidUpload) as error:
+        validate(body)
+    assert error.value.errors == [
+        {"field": "values.treatment", "message": "must contain at most 100000 values"}
+    ]
+
+
 @pytest.mark.parametrize(
     ("p", "df", "expected"),
     [
@@ -167,6 +178,35 @@ def test_bootstrap_is_reproducible_and_uses_paired_rng() -> None:
     lo, hi = external.bootstrap_independent([1, 2, 3], [3, 4, 5, 6])
     assert (lo, hi) == pytest.approx((13 / 12, 47 / 12))
     assert (lo, hi) == external.bootstrap_independent([1, 2, 3], [3, 4, 5, 6])
+
+
+def test_independent_switches_to_welch_above_2000_in_either_arm(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(analysis, "BOOTSTRAP_RESAMPLES", 10)
+    body = external_example("independent-raw")
+    base, treat = [1, 3] * 1_000, [4, 8] * 100
+    body["values"] = {"baseline": base, "treatment": treat}
+    assert external.analyse(validate(body)).ci_method.startswith("percentile bootstrap")
+    base.append(2)
+    expected = external.welch_interval(
+        *(
+            {"n": len(xs), "mean": statistics.mean(xs), "sd": statistics.stdev(xs)}
+            for xs in (base, treat)
+        )
+    )
+    outcome = external.analyse(validate(body))
+    assert outcome.ci_method == "Welch t interval"
+    assert outcome.ci_level == 0.95
+    assert (outcome.ci_low, outcome.ci_high) == pytest.approx(expected)
+
+
+def test_simple_reported_interval_below_90_percent_is_inconclusive() -> None:
+    body = external_example("summary-only")
+    body["summary"]["ci_level"] = 0.4
+    outcome = external.analyse(validate(body))
+    assert outcome.verdict == "inconclusive"
+    assert outcome.verdict_rule == "the reported interval level is below 0.90"
 
 
 @pytest.mark.parametrize(

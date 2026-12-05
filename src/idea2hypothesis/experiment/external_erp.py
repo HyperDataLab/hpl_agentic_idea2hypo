@@ -5,8 +5,8 @@ from __future__ import annotations
 import math
 import statistics
 import unicodedata
-from collections import defaultdict
-from dataclasses import dataclass
+from collections import Counter, defaultdict
+from dataclasses import dataclass, replace
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -16,6 +16,14 @@ from idea2hypothesis.experiment.harness import ARMS
 
 _CI = ("estimate", "ci_low", "ci_high", "ci_level")
 BOOTSTRAP_SUFFIX = f", {analysis.BOOTSTRAP_RESAMPLES} resamples, seed 0"
+MAX_BOOTSTRAP_VALUES = 2_000
+
+
+def _interval_method(paired: bool, n: int) -> str:
+    if n > MAX_BOOTSTRAP_VALUES:
+        return "paired Student t interval" if paired else "Welch t interval"
+    estimand = "paired differences" if paired else "the difference in means"
+    return f"percentile bootstrap of {estimand}" + BOOTSTRAP_SUFFIX
 
 
 def convert_simple(upload: external.Upload, erp_id: str, generated_at: str) -> dict:
@@ -215,7 +223,7 @@ def _simple_records(data: dict) -> dict[str, list[dict]]:
     for arm in ARMS:
         # A summary identifies the two arms but supplies no individual run records.
         for i, value in enumerate(values[arm] if values else [None]):
-            identifier = f"{arm}-{i}"
+            identifier = f"{arm[0]}{i}"
             seed = (
                 None if value is None else i if data["design"] == "paired" else len(records["jobs"])
             )
@@ -270,12 +278,12 @@ def _simple_comparison(data: dict, runs: list[dict]) -> dict:
     if values:
         base, treat = (values[a] for a in ARMS)
         if data["design"] == "paired":
-            differences = analysis.paired_differences(values)
+            differences = [t - b for b, t in zip(base, treat, strict=True)]
             estimate = statistics.mean(differences)
-            method = "percentile bootstrap of paired differences" + BOOTSTRAP_SUFFIX
+            method = _interval_method(True, len(differences))
         else:
             estimate = statistics.mean(treat) - statistics.mean(base)
-            method = "percentile bootstrap of the difference in means" + BOOTSTRAP_SUFFIX
+            method = _interval_method(False, max(len(base), len(treat)))
     elif "estimate" in summary:
         estimate, low, high, level = (summary[k] for k in _CI)
     else:
@@ -283,6 +291,8 @@ def _simple_comparison(data: dict, runs: list[dict]) -> dict:
         estimate = treat["mean"] - base["mean"]
         low, high = external.welch_interval(base, treat)
         level, method = analysis.CI_LEVEL, "Welch t interval from reported n, mean and sd"
+    if not all(v is None or math.isfinite(v) for v in (estimate, low, high, level)):
+        raise ValueError("statistics exceed numeric range")
     return {
         "comparison_id": "C1",
         "analysis_id": "A1",
@@ -330,25 +340,39 @@ def _simple_descriptives(summary: dict, runs: list[dict]) -> list[dict]:
 
 def prepare_simple(upload: external.Upload, erp_id: str, generated_at: str) -> dict:
     try:
-        erp = convert_simple(upload, erp_id, generated_at)
+        return convert_simple(upload, erp_id, generated_at)
     except (ValueError, ArithmeticError) as exc:
         path = "values" if "values" in upload.data else "summary"
         raise external.InvalidUpload(
             [{"field": path, "message": "statistics exceed numeric range"}]
         ) from exc
-    errors = shape_errors(erp)
-    if errors:
-        path = "values" if "values" in upload.data else "summary"
-        raise external.InvalidUpload(
-            [{"field": path, "message": "statistics exceed numeric range"}]
-        )
-    return erp
 
 
-def validate_erp(erp: Any, *, shape_checked: bool = False) -> list[tuple[dict, dict, dict]]:
-    if not shape_checked and (errors := shape_errors(erp)):
+def _observation_limit_errors(erp: dict) -> list[dict[str, str]]:
+    jobs = {j["job_id"]: j["treatment_id"] for j in erp["design"]["jobs"]}
+    arms = {r["run_id"]: jobs.get(r["job_id"]) for r in erp["execution"]["runs"]}
+    counts = Counter(
+        arms[o["run_id"]]
+        for o in erp["results"]["observations"]
+        if o["status"] == "recorded" and o["run_id"] in arms
+    )
+    return [
+        {
+            "field": "results.observations",
+            "message": f"arm {arm} must contain at most {external.MAX_VALUES} recorded values",
+        }
+        for arm, count in counts.items()
+        if arm is not None and count > external.MAX_VALUES
+    ]
+
+
+def validate_erp(erp: Any) -> list[tuple[dict, dict, dict]]:
+    if errors := shape_errors(erp):
         raise external.InvalidUpload(errors)
-    errors = [{"field": "erp", "message": message} for message in check_erp(erp)]
+    errors = _observation_limit_errors(erp)
+    errors.extend(
+        {"field": "erp", "message": message} for message in check_erp(erp, external_results=True)
+    )
     if erp["status"] == "blocked":
         errors.append({"field": "status", "message": "blocked packages cannot be uploaded"})
     analyses = erp["protocol"]["specification"]["analyses"]
@@ -358,6 +382,13 @@ def validate_erp(erp: Any, *, shape_checked: bool = False) -> list[tuple[dict, d
         field = f"results.comparisons[{i}]"
         if comparison["ci_level"] is not None and not 0 < comparison["ci_level"] < 1:
             errors.append({"field": f"{field}.ci_level", "message": "must be between 0 and 1"})
+        if len(comparison["per_seed"] or []) > external.MAX_VALUES:
+            errors.append(
+                {
+                    "field": f"{field}.per_seed",
+                    "message": f"must contain at most {external.MAX_VALUES} paired values",
+                }
+            )
         if comparison["role"] == "primary":
             primary[comparison["analysis_id"]].append((field, comparison))
     selected = []
@@ -371,11 +402,11 @@ def validate_erp(erp: Any, *, shape_checked: bool = False) -> list[tuple[dict, d
             )
         linked = [
             hypotheses[h]
-            for h in plan["hypothesis_ids"]
+            for h in dict.fromkeys(plan["hypothesis_ids"])
             if h in hypotheses and hypotheses[h]["status"] == "planned"
         ]
         if linked:
-            selected.append((plan, comparisons[0][1], linked[0]))
+            selected.extend((plan, comparisons[0][1], h) for h in linked)
         else:
             errors.append(
                 {
@@ -393,6 +424,12 @@ def validate_erp(erp: Any, *, shape_checked: bool = False) -> list[tuple[dict, d
     if errors:
         raise external.InvalidUpload(errors)
     return selected
+
+
+def simple_selection(erp: dict) -> tuple[dict, dict, dict]:
+    """Select the single comparison constructed from an already validated simple upload."""
+    spec = erp["protocol"]["specification"]
+    return spec["analyses"][0], erp["results"]["comparisons"][0], spec["hypotheses"][0]
 
 
 def _seeds(jobs: list[dict]) -> list[float]:
@@ -473,7 +510,7 @@ class ComparisonResult:
     comparison: dict
     metric: dict
     treatments: dict
-    seeds: list[float]
+    seeds: list[float] | None
     decision: dict
     recomputation: dict | None
     data_origin: str
@@ -481,18 +518,40 @@ class ComparisonResult:
     outcome: external.Outcomes
 
 
-def _computed_interval(base: list, treat: list, differences: list | None, level: float) -> dict:
+def _computed_interval(
+    arms: dict | None, base: list, treat: list, differences: list | None
+) -> tuple[dict, str]:
+    level = analysis.CI_LEVEL
     if differences is not None:
         estimate = statistics.mean(differences)
-        scaled, scale = external._bootstrap_scale(differences)
-        low, high = analysis.bootstrap_ci(scaled, level=level)
+        n = len(differences)
+        sd = statistics.stdev(differences) if n > 1 else 0.0
+        if not math.isfinite(sd):
+            raise ValueError("paired standard deviation exceeds numeric range")
+        if n > MAX_BOOTSTRAP_VALUES:
+            margin = external.student_t_quantile((1 + level) / 2, n - 1) * (sd / math.sqrt(n))
+            low, high = estimate - margin, estimate + margin
+        else:
+            scaled, scale = external._bootstrap_scale(differences)
+            low, high = (bound * scale for bound in analysis.bootstrap_ci(scaled))
     else:
-        estimate = statistics.mean(treat) - statistics.mean(base)
-        scaled, scale = external._bootstrap_scale(base + treat)
-        low, high = external.bootstrap_independent(
-            scaled[: len(base)], scaled[len(base) :], level=level
-        )
-    return dict(zip(_CI, (estimate, low * scale, high * scale, level), strict=True))
+        estimate = arms["treatment"]["mean"] - arms["baseline"]["mean"]
+        n = max(len(base), len(treat))
+        if n > MAX_BOOTSTRAP_VALUES:
+            if min(len(base), len(treat)) < 2:
+                low = high = level = None
+            else:
+                low, high = external.welch_interval(arms["baseline"], arms["treatment"])
+        else:
+            scaled, scale = external._bootstrap_scale(base + treat)
+            low, high = (
+                bound * scale
+                for bound in external.bootstrap_independent(
+                    scaled[: len(base)], scaled[len(base) :]
+                )
+            )
+    method = _interval_method(differences is not None, n)
+    return dict(zip(_CI, (estimate, low, high, level), strict=True)), method
 
 
 def _recomputation(reported: dict, computed: dict, basis: str) -> dict:
@@ -500,7 +559,7 @@ def _recomputation(reported: dict, computed: dict, basis: str) -> dict:
         1e-6 + 0.01 * abs(reported["estimate"])
     )
     intervals_differ = False
-    if reported["ci_low"] is not None:
+    if reported["ci_low"] is not None and computed["ci_low"] is not None:
         width_tolerance = max(1e-6, 0.05 * reported["ci_high"] - 0.05 * reported["ci_low"])
         intervals_differ = any(
             abs(computed[k] - reported[k]) > width_tolerance for k in ("ci_low", "ci_high")
@@ -513,12 +572,23 @@ def _recomputation(reported: dict, computed: dict, basis: str) -> dict:
 
 
 def _erp_verdict(
-    stats: dict, decision: dict, origin: str, degenerate: str | None
+    stats: dict,
+    decision: dict,
+    origin: str,
+    degenerate: str | None,
+    *,
+    paired: bool,
+    n_min: int | None,
 ) -> tuple[str, str]:
+    reason = (
+        _reported_level_rule(stats["ci_level"])
+        or external.small_sample_rule(paired, n_min)
+        or degenerate
+    )
+    if reason:
+        return analysis.INCONCLUSIVE, reason
     if stats["ci_low"] is None:
         return analysis.INCONCLUSIVE, "no confidence interval was reported or could be recomputed"
-    if degenerate:
-        return analysis.INCONCLUSIVE, degenerate
     greater = decision["direction"] == "greater"
     null, minimum = decision["null_value"], decision["min_effect"]
     low, high = stats["ci_low"], stats["ci_high"]
@@ -540,6 +610,12 @@ def _erp_verdict(
     return analysis.INCONCLUSIVE, "CI touches or crosses the null value"
 
 
+def _reported_level_rule(level: float | None) -> str | None:
+    if level is not None and level < external.MIN_REPORTED_CI_LEVEL:
+        return external.LOW_REPORTED_CI
+    return None
+
+
 def analyse_comparison(
     erp: dict, selection: tuple[dict, dict, dict], simple: external.Upload | None = None
 ) -> ComparisonResult:
@@ -547,17 +623,22 @@ def analyse_comparison(
     spec = erp["protocol"]["specification"]
     metric = next(m for m in spec["metrics"] if m["metric_id"] == comparison["metric_id"])
     treatments = {t["treatment_id"]: t for t in spec["treatments"]}
-    jobs_by_id = {j["job_id"]: j for j in erp["design"]["jobs"]}
-    run_ids = set(comparison["run_ids"])
-    jobs = {
-        r["run_id"]: jobs_by_id[r["job_id"]]
-        for r in erp["execution"]["runs"]
-        if r["run_id"] in run_ids
-    }
-    seeds = _seeds(list(jobs.values()))
+    jobs = {}
+    if simple is None:
+        jobs_by_id = {j["job_id"]: j for j in erp["design"]["jobs"]}
+        run_ids = set(comparison["run_ids"])
+        jobs = {
+            r["run_id"]: jobs_by_id[r["job_id"]]
+            for r in erp["execution"]["runs"]
+            if r["run_id"] in run_ids
+        }
+    seeds = None if simple else _seeds(list(jobs.values()))
+    direction = "greater" if metric["direction"] == "higher" else "less"
+    if simple and analysis.zone_from_prediction(simple.hypothesis["prediction"]) == [0, 0]:
+        direction = "two_sided"
     decision = plan["decision"] or {
         "null_value": 0,
-        "direction": "greater" if metric["direction"] == "higher" else "less",
+        "direction": direction,
         "min_effect": None,
     }
     origin = simple.data["data_origin"] if simple else data_origin(erp)
@@ -589,24 +670,41 @@ def analyse_comparison(
     )
 
 
+def analyse_selections(
+    erp: dict, selections: list[tuple[dict, dict, dict]], simple: external.Upload | None
+) -> list[ComparisonResult]:
+    results = {}
+    outcomes = []
+    for selection in selections:
+        _, comparison, hypothesis = selection
+        identifier = comparison["comparison_id"]
+        if identifier not in results:
+            results[identifier] = analyse_comparison(erp, selection, simple)
+        outcomes.append(replace(results[identifier], hypothesis=hypothesis))
+    return outcomes
+
+
 def _outcome(
     erp: dict,
     comparison: dict,
     jobs: dict,
-    seeds: list,
+    seeds: list | None,
     decision: dict,
     origin: str,
     simple: external.Upload | None,
 ) -> tuple[str, external.Outcomes, dict | None]:
-    values = _observation_values(erp, comparison, jobs)
-    pairs = _pair(values)
+    pairs = units = None
+    if simple:
+        values = simple.data.get("values", {})
+        base, treat = (values.get(arm, []) for arm in ARMS)
+        units = values.get("units")
+    else:
+        values = _observation_values(erp, comparison, jobs)
+        pairs = _pair(values)
+        base, treat = ([v for _, v in values[a]] for a in ARMS)
+        if pairs:
+            base, treat, units = pairs
     differences = comparison["per_seed"] or None
-    base, treat = ([v for _, v in values[a]] for a in ARMS)
-    units = None
-    if pairs:
-        base, treat, units = pairs
-    if simple and "values" in simple.data and units is not None:
-        units = simple.data["values"].get("units", units)
     # Component comparisons can define a contrast of effects (such as a subgroup interaction).
     # Aggregate arm observations alone cannot recreate the components of that contrast.
     components = sum(
@@ -638,7 +736,9 @@ def _outcome(
         if differences is not None:
             basis = "reported per-seed differences"
             if units is None or len(units) != len(differences):
-                units = seeds if len(seeds) == len(differences) else list(range(len(differences)))
+                units = seeds
+                if not units or len(units) != len(differences):
+                    units = list(range(len(differences)))
         elif pairs:
             basis = "paired observations"
             differences = [t - b for b, t in zip(base, treat, strict=True)]
@@ -646,19 +746,10 @@ def _outcome(
             n_min = n_total = len(differences)
             if not all(map(math.isfinite, differences)):
                 raise ValueError("paired differences exceed numeric range")
-            if len(differences) > 1 and not math.isfinite(statistics.stdev(differences)):
-                raise ValueError("paired standard deviation exceeds numeric range")
         degenerate = analysis.degenerate_rule(base, treat, differences or [])
         if simple and not paired and degenerate:
             degenerate = degenerate.replace(" on every seed", "")
-        stats = _computed_interval(
-            base, treat, differences, reported["ci_level"] or analysis.CI_LEVEL
-        )
-        method = (
-            "percentile bootstrap of paired differences"
-            if differences is not None
-            else "percentile bootstrap of the difference in means"
-        ) + BOOTSTRAP_SUFFIX
+        stats, method = _computed_interval(arms, base, treat, differences)
         recomputation, source = _recomputation(reported, stats, basis), "computed"
     elif simple:
         summary = simple.data["summary"]
@@ -673,11 +764,16 @@ def _outcome(
         raise ValueError("estimate or interval exceeds numeric range")
     if simple:
         zone = analysis.zone_from_prediction(simple.hypothesis["prediction"])
-        verdict, rule = external._verdict(
-            stats["ci_low"], stats["ci_high"], zone, origin, paired, n_min, n_total, degenerate
+        reason = (
+            _reported_level_rule(stats["ci_level"])
+            or external.small_sample_rule(paired, n_min, n_total)
+            or degenerate
         )
+        verdict, rule = external._verdict(stats["ci_low"], stats["ci_high"], zone, origin, reason)
     else:
-        verdict, rule = _erp_verdict(stats, decision, origin, degenerate)
+        verdict, rule = _erp_verdict(
+            stats, decision, origin, degenerate, paired=paired, n_min=n_min
+        )
     return (
         "paired" if paired else "independent",
         external.Outcomes(

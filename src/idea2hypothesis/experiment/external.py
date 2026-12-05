@@ -25,7 +25,9 @@ SUPPORTED = "supported"
 NOT_SUPPORTED = "not_supported"
 FE_VERDICT = {**analysis.FE_VERDICT, SUPPORTED: SUPPORTED, NOT_SUPPORTED: NOT_SUPPORTED}
 FILE_LIMIT = 2 * 1024 * 1024
-CSV_ROWS = 100_000
+MAX_VALUES = 100_000
+MIN_REPORTED_CI_LEVEL = 0.90
+LOW_REPORTED_CI = "the reported interval level is below 0.90"
 _MISSING = object()
 _HYPOTHESIS_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}")
 _FIELDS = {
@@ -240,6 +242,9 @@ def _values(check: _Validation, value: Any, design: Any) -> dict[str, Any]:
         if not isinstance(xs, list):
             check.add(path, "must be an array")
             continue
+        if len(xs) > MAX_VALUES:
+            check.add(path, f"must contain at most {MAX_VALUES} values")
+            continue
         if len(xs) < 2:
             check.add(path, "must contain at least 2 values")
         normal[arm] = [check.number(x, f"{path}[{i}]") for i, x in enumerate(xs)]
@@ -250,6 +255,8 @@ def _values(check: _Validation, value: Any, design: Any) -> dict[str, Any]:
         units = data["units"]
         if not isinstance(units, list):
             check.add("values.units", "must be an array of unique strings")
+        elif len(units) > MAX_VALUES:
+            check.add("values.units", f"must contain at most {MAX_VALUES} units")
         else:
             if base is not None and len(units) != len(base):
                 check.add("values.units", "must have one entry per pair")
@@ -301,8 +308,8 @@ def _summary(check: _Validation, value: Any, design: Any) -> dict[str, Any]:
             check.add("summary.ci_high", "must be at or above the estimate")
         if lo is not None and hi is not None and lo > hi:
             check.add("summary.ci_high", "must be at or above ci_low")
-        if level is not None and not 0.5 < level < 1:
-            check.add("summary.ci_level", "must be between 0.5 and 1, exclusive")
+        if level is not None and not 0 < level < 1:
+            check.add("summary.ci_level", "must be between 0 and 1, exclusive")
         if "n" in data:
             normal["n"] = check.count(data["n"], "summary.n", minimum=1)
     return normal
@@ -337,8 +344,8 @@ def _csv_values(check: _Validation, text: str, design: str) -> dict[str, Any] | 
         if "unit" in header:
             values["units"] = []
         for i, row in enumerate(reader, 1):
-            if i > CSV_ROWS:
-                check.add("files.csv", f"must contain at most {CSV_ROWS} data rows")
+            if i > MAX_VALUES:
+                check.add("files.csv", f"must contain at most {MAX_VALUES} data rows")
                 break
             if len(row) != len(header):
                 check.add(f"files.csv[{i}]", f"expected {len(header)} columns")
@@ -646,31 +653,26 @@ def _bootstrap_scale(xs: list[float]) -> tuple[list[float], float]:
     return xs, 1.0
 
 
+def small_sample_rule(paired: bool, n_min: int | None, n_total: int | None = None) -> str | None:
+    minimum = analysis.MIN_PAIRED
+    if n_min is not None and n_min < minimum:
+        units = "paired units" if paired else "observations in the smaller arm"
+        required = "paired units" if paired else "per arm"
+        return f"only {n_min} {units}; at least {minimum} {required} are needed"
+    if not paired and n_min is None and n_total is not None and n_total < 2 * minimum:
+        return f"only {n_total} observations total; at least {minimum} per arm are needed"
+    return None
+
+
 def _verdict(
     low: float,
     high: float,
     zone: list[float | None],
     origin: str,
-    paired: bool,
-    n_min: int | None,
-    n_total: int | None,
-    degenerate: str | None,
+    inconclusive_reason: str | None,
 ) -> tuple[str, str]:
-    minimum = analysis.MIN_PAIRED
-    if n_min is not None and n_min < minimum:
-        units = "paired units" if paired else "observations in the smaller arm"
-        required = "paired units" if paired else "per arm"
-        return (
-            analysis.INCONCLUSIVE,
-            f"only {n_min} {units}; at least {minimum} {required} are needed",
-        )
-    if not paired and n_min is None and n_total is not None and n_total < 2 * minimum:
-        return (
-            analysis.INCONCLUSIVE,
-            f"only {n_total} observations total; at least {minimum} per arm are needed",
-        )
-    if degenerate:
-        return analysis.INCONCLUSIVE, degenerate
+    if inconclusive_reason:
+        return analysis.INCONCLUSIVE, inconclusive_reason
     label, rule = analysis.verdict(low, high, zone)
     if origin != "synthetic" and label != analysis.INCONCLUSIVE:
         label = FE_VERDICT[label]
@@ -682,12 +684,11 @@ def analyse(upload: Upload) -> Outcomes:
     from idea2hypothesis.experiment.external_erp import (
         analyse_comparison,
         prepare_simple,
-        validate_erp,
+        simple_selection,
     )
 
     erp = prepare_simple(upload, "external-results-v1", "")
-    (selection,) = validate_erp(erp, shape_checked=True)
-    return analyse_comparison(erp, selection, upload).outcome
+    return analyse_comparison(erp, simple_selection(erp), upload).outcome
 
 
 def build_plan(upload: Upload, hypothesis_id: str, parent_run_id: str, outcome: Outcomes) -> dict:

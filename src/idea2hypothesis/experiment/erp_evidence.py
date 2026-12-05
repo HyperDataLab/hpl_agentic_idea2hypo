@@ -13,34 +13,30 @@ def _fields(value: dict, keys: str) -> dict:
     return {key: value[key] for key in keys.split()}
 
 
-def _not_tested(erp: dict) -> list[dict]:
+def _not_tested(erp: dict, hypothesis_ids: dict[str, str], tested: set[str]) -> list[dict]:
     spec = erp["protocol"]["specification"]
-    tested = {
-        h
-        for a in spec["analyses"]
-        if a["analysis_class"] == "confirmatory"
-        for h in a["hypothesis_ids"]
-    }
     return [
         {
-            **_fields(h, "hypothesis_id statement"),
-            "reason": h["reason"] if h["status"] == "deferred" else "no confirmatory analysis",
+            "hypothesis_id": hypothesis_ids[h["hypothesis_id"]],
+            "erp_hypothesis_id": h["hypothesis_id"],
+            "statement": h["statement"],
+            "reason": h["reason"]
+            if h["status"] == "deferred"
+            else "no confirmatory analysis with a primary comparison",
         }
         for h in spec["hypotheses"]
-        if h["status"] == "deferred" or h["hypothesis_id"] not in tested
+        if h["hypothesis_id"] not in tested
     ]
 
 
-def _secondary(erp: dict, mapped: ComparisonResult, first: bool) -> list[dict]:
+def _secondary(erp: dict, first: bool) -> list[dict]:
     results = erp["results"]
     metrics = {m["metric_id"]: m for m in erp["protocol"]["specification"]["metrics"]}
     secondary = []
     for plan in sorted(erp_analyses(erp), key=lambda a: a["analysis_id"]):
         identifier, cls = plan["analysis_id"], plan["analysis_class"]
-        if identifier != mapped.analysis["analysis_id"] and not (first and cls == "exploratory"):
-            continue
         for c in results["comparisons"]:
-            if c["analysis_id"] != identifier or c is mapped.comparison:
+            if c["analysis_id"] != identifier or (c["role"] == "primary" and cls == "confirmatory"):
                 continue
             metric = metrics[c["metric_id"]]
             secondary.append(
@@ -78,7 +74,11 @@ def _secondary(erp: dict, mapped: ComparisonResult, first: bool) -> list[dict]:
                             "note": None,
                         }
                     )
-    return [{"id": f"S{i}", **s} for i, s in enumerate(secondary, 1)]
+    return [
+        {"id": f"S{i}", **s}
+        for i, s in enumerate(secondary, 1)
+        if first or s["analysis_class"] != "exploratory"
+    ]
 
 
 def _secondary_claim(result: dict) -> dict:
@@ -97,9 +97,18 @@ def _secondary_claim(result: dict) -> dict:
 
 def _limitations(erp: dict, mapped: ComparisonResult) -> list[dict]:
     limits = []
+    used = set()
+    occurrences: Counter[str] = Counter()
 
     def add(identifier: str, text: str) -> None:
-        limits.append({"id": identifier, "text": text})
+        unique = identifier
+        n = max(1, occurrences[identifier])
+        while unique in used:
+            n += 1
+            unique = f"{identifier}-{n}"
+        occurrences[identifier] = n
+        used.add(unique)
+        limits.append({"id": unique, "text": text})
 
     quality, results = erp["quality"], erp["results"]
     for i, item in enumerate(quality["assurance"]["unmet"], 1):
@@ -141,7 +150,15 @@ def _limitations(erp: dict, mapped: ComparisonResult) -> list[dict]:
     return limits
 
 
-def add_erp_evidence(pack: dict, erp: dict, mapped: ComparisonResult, *, first: bool) -> None:
+def add_erp_evidence(
+    pack: dict,
+    erp: dict,
+    mapped: ComparisonResult,
+    *,
+    first: bool,
+    hypothesis_ids: dict[str, str],
+    tested: set[str],
+) -> None:
     protocol = erp["protocol"]
     pack["erp"] = {
         **_fields(erp, "erp_id version status"),
@@ -149,6 +166,8 @@ def add_erp_evidence(pack: dict, erp: dict, mapped: ComparisonResult, *, first: 
         "comparison_id": mapped.comparison["comparison_id"],
         "assurance": erp["quality"]["assurance"],
         "counts": erp_counts(erp),
+        "hypothesis_ids": hypothesis_ids,
+        "first_run": first,
     }
     pack["identity"].update(
         erp_hypothesis_id=mapped.hypothesis["hypothesis_id"],
@@ -171,13 +190,14 @@ def add_erp_evidence(pack: dict, erp: dict, mapped: ComparisonResult, *, first: 
         for a in protocol["amendments"]
     ]
     pack["design"].update(
-        seeds=mapped.seeds,
         metric_definition=mapped.metric["definition"],
         models={
             "treatment": mapped.treatments[mapped.comparison["target_treatment_id"]]["model"],
             "baseline": mapped.treatments[mapped.comparison["control_treatment_id"]]["model"],
         },
     )
+    if mapped.seeds is not None:
+        pack["design"]["seeds"] = mapped.seeds
     pack["figures"].extend(
         {
             "id": f"F{i}",
@@ -187,8 +207,8 @@ def add_erp_evidence(pack: dict, erp: dict, mapped: ComparisonResult, *, first: 
         }
         for i, f in enumerate(erp["figures"], 3)
     )
-    pack["not_tested"] = _not_tested(erp)
-    pack["secondary_results"] = secondary = _secondary(erp, mapped, first)
+    pack["not_tested"] = _not_tested(erp, hypothesis_ids, tested)
+    pack["secondary_results"] = secondary = _secondary(erp, first)
     pack["claims_allowed"].extend(_secondary_claim(s) for s in secondary)
     pack["limitations_seed"].extend(_limitations(erp, mapped))
     pack["recomputation"] = mapped.recomputation

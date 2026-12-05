@@ -538,7 +538,7 @@ async function startExternalResults(deps: Deps, projectId: string, who: Identity
       inline_events: true, ...parsed,
     }),
   });
-  if (!response.ok) return response.status === 422 ? response : relay(response);
+  if (!response.ok) return [409, 422].includes(response.status) ? response : relay(response);
   const batch = await response.json() as { erp_id: string; runs: ExternalRun[] };
   for (const run of batch.runs) {
     const stub = deps.run(run.run_id);

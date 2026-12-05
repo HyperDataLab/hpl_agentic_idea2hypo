@@ -1,4 +1,4 @@
-"""Durable completion receipts keyed by a parent-scoped upload identity."""
+"""Durable receipts and hypothesis ID reservations for external uploads."""
 
 from __future__ import annotations
 

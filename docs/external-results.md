@@ -1,8 +1,9 @@
 # Upload external experiment results
 
 An external upload records an experiment carried out outside the platform. Its parent is a
-completed research run. The engine creates one completed `external` run for each confirmatory
-analysis with a primary comparison and mirrors the run artifacts for the writer.
+completed research run. The engine creates one completed `external` run per planned hypothesis
+linked to a confirmatory analysis with a primary comparison and mirrors the run artifacts for the
+writer. A comparison linked to several planned hypotheses produces a run and verdict line for each.
 
 ## Experiment Result Package v1
 
@@ -25,11 +26,13 @@ use JSON null for nullable fields whose values are unavailable.
 
 The engine rejects invalid shapes, broken references, blocked packages, and packages without a
 confirmatory primary comparison. A partial package can be uploaded with its validation items.
-Every run uses the first planned hypothesis linked by its analysis. The engine reuses a parent
-hypothesis only if both its ID and statement match `stage-08/hypotheses.json` after normalizing
-case, whitespace and punctuation in the statement. Otherwise the engine assigns the next available
-`E<n>` under that parent. The run stores the original ID as `erp_hypothesis_id`. Analyses linked to
-the same new ERP hypothesis within an upload share its assigned ID.
+The engine reuses a parent hypothesis only if both its ID and statement match
+`stage-08/hypotheses.json` after normalizing case, whitespace and punctuation in the statement.
+Otherwise the engine assigns the next available `E<n>` under that parent. Each evidence pack in the
+upload carries the same ERP-to-platform ID map in `erp.hypothesis_ids`, such as `{"H1": "E1"}`.
+The run stores the original ID as `erp_hypothesis_id`. Every hypothesis without a run appears in
+`not_tested` with its platform `hypothesis_id` and original `erp_hypothesis_id`. Deferred hypotheses
+retain their stated reason. Other entries use `no confirmatory analysis with a primary comparison`.
 
 Start with the [dropout ERP](../examples/external-results/erp-dropout.json), which yields three
 external runs, or the [federated learning ERP](../examples/external-results/erp-fl.json), which
@@ -42,11 +45,16 @@ Otherwise it uses recorded observations of the comparison metric from the refere
 Complete pairs by job seed or split yield paired differences. Unpaired arms yield a difference
 in means. An interaction such as dropout analysis A2 needs its component observations, so it
 retains the author-reported statistics when only aggregate arm observations are available.
-Computation uses the percentile bootstrap with 10,000 resamples, seed 0, and the comparison's
-confidence level or 95%. `source` is `computed` or `author_reported`.
+The engine computes 95% intervals. It uses a percentile bootstrap with 10,000 resamples and seed 0
+for up to 2,000 pairs or 2,000 observations in each independent arm. Above that threshold, it uses
+a paired Student t interval on the differences or a Welch t interval for independent arms.
+`ci_method` names the method and `source` is `computed` or `author_reported`. ERP comparisons
+accept up to 100,000 `per_seed` values, and each treatment arm can have up to 100,000 recorded
+observations in the package.
 
-For a recomputed result, the pack records both sets of statistics. An estimate discrepancy exceeds
-`1e-6 + 0.01 ? abs(reported estimate)`. An interval discrepancy exceeds the larger of `1e-6` and
+For a recomputed result, the pack records both sets of statistics, including the supplied level in
+`recomputation.reported.ci_level`. An estimate discrepancy exceeds
+`1e-6 + 0.01 × abs(reported estimate)`. An interval discrepancy exceeds the larger of `1e-6` and
 5% of the reported width at either endpoint. Discrepancies appear in the limitations, and the
 verdict uses the recomputed numbers.
 
@@ -55,7 +63,10 @@ decision rule, the null is zero and the direction follows the metric. Support re
 entire interval on the predicted side of the null and an estimate that meets the minimum effect
 when given. An interval wholly on the opposite side yields `not_supported`. An interval
 that touches or crosses the null, a missing interval, or degenerate raw results yield
-`inconclusive`. The falsification zone includes the null and the opposite side.
+`inconclusive`. A known sample below five pairs or five observations in the smaller arm also yields
+`inconclusive`. Author-reported intervals below 90% yield `inconclusive` with the reason
+`the reported interval level is below 0.90`. Reported levels must be strictly between 0 and 1.
+The falsification zone includes the null and the opposite side.
 
 A data source marked `personal_data: true` makes the origin `real`. A package whose only method is
 simulation has origin `synthetic`. Otherwise, when all data sources have a public HTTP(S) URI or a
@@ -95,7 +106,8 @@ Supply one of `values`, `summary` or a multipart CSV. Unknown fields are validat
 ### Paired raw values
 
 Each baseline entry corresponds to the treatment entry at the same index. Supply at least two
-pairs of finite numbers. `units` is optional and supplies one unique string per pair.
+pairs of finite numbers, up to 100,000. `units` is optional and supplies one unique string per
+pair. The evidence pack uses those names in `design.seeds`. Summary uploads use `null` there.
 
 ```json
 {
@@ -120,7 +132,7 @@ pairs of finite numbers. `units` is optional and supplies one unique string per 
 
 ### Independent raw values
 
-Each arm must have at least two finite numbers. Arm sizes can differ.
+Each arm must have between two and 100,000 finite numbers. Arm sizes can differ.
 
 ```json
 {
@@ -144,9 +156,10 @@ Each arm must have at least two finite numbers. Arm sizes can differ.
 
 ### Reported interval
 
-The confidence level must be strictly between 0.5 and 1. The interval bounds must contain the
-estimate. The optional integer `n` is the number of pairs for a paired design and the total number
-of observations for an independent design. A total alone leaves the individual arm sizes unknown.
+The confidence level must be strictly between 0 and 1. Levels below 0.90 yield an `inconclusive`
+verdict. The interval bounds must contain the estimate. The optional integer `n` is the number of
+pairs for a paired design and the total number of observations for an independent design. A total
+alone leaves the individual arm sizes unknown.
 
 ```json
 {
@@ -222,9 +235,10 @@ curl -X POST "$BASE/v1/projects/$PROJECT/runs/$PARENT/external-results" \
 ### Simple input analysis and verdicts
 
 The effect is treatment minus baseline. For paired values it is the mean of the paired differences.
-For independent values it is the difference in means. Raw values use a 95% percentile bootstrap
-with 10,000 replicates and seed 0. Paired resampling preserves the pairing. Independent resampling
-draws each arm separately at its own sample size. These results have source `computed`.
+For independent values it is the difference in means. Raw values use the same 95% interval methods
+and 2,000-value threshold as ERP. Paired bootstrap resampling preserves the pairing. Independent
+bootstrap resampling draws each arm separately at its own sample size. These results have source
+`computed`.
 
 A reported interval is used as supplied. Arm summaries yield a 95% Welch t interval with
 Welch–Satterthwaite degrees of freedom. Arm summaries contain no paired covariance, so the Welch
@@ -246,6 +260,8 @@ intervals yield `inconclusive`. For a two-sided prediction, a point interval at 
 sample sizes fall below five pairs or five observations per arm, or when raw data are degenerate.
 Degenerate raw comparisons include two constant arms and, for paired values, identical outcomes
 within every pair. An independent total below ten necessarily puts one arm below five.
+For `≠ 0`, the pack records `{"null_value": 0, "direction": "two_sided", "min_effect": null}`.
+`two_sided` is an engine-only decision direction for the simple upload contract.
 
 ## Files and events
 
@@ -269,15 +285,17 @@ simple-upload figures have their own files, captions and digests.
 The evidence pack carries ERP identity, counts and assurance, the decision and recomputation,
 deferred and untested hypotheses, deviations, amendments, provenance, and figures. ERP chart data
 start at F3. F1 and F2 retain their paired-difference and estimate-interval meanings when available.
-Secondary comparisons get S IDs and never determine a verdict. The first run in protocol order
-also carries exploratory and added analyses in analysis ID order, including exploratory
-descriptives such as the dropout package's A4 course breakdown.
+Secondary comparisons have stable S IDs across the upload and never determine a verdict. Each run
+carries the same non-exploratory secondary results, ERP figures and deviations. The first run in
+protocol order also carries exploratory and added analyses in analysis ID order, including
+exploratory descriptives such as the dropout package's A4 course breakdown. Each pack provides
+`erp.first_run` so readers can identify the first pack and deduplicate the shared records.
 
 ### Limitation IDs
 
 ERP packs retain the standard applicable limitations and add the following IDs. Numbered suffixes
 are one-based positions within the corresponding ERP list. Record-ID suffixes use the ID from
-the package.
+the package. Repeated limitation IDs get numeric suffixes such as `-2` and `-3`.
 
 | ID | Trigger |
 | --- | --- |
@@ -313,8 +331,8 @@ The public Worker routes require a Firebase token and project membership.
 - `GET /v1/projects/:p/runs/:x/artifacts/stage-12/result.json` and the other artifact paths
   serve the external run `:x`, including figures with their image content types.
 
-The POST returns HTTP 201 with the upload's ERP ID and runs in protocol order. A simple upload
-returns the same shape with one run.
+The POST returns HTTP 201 with the upload's ERP ID and runs in protocol order, then in each
+analysis's linked hypothesis order. A simple upload returns the same shape with one run.
 
 ```json
 {
@@ -325,9 +343,11 @@ returns the same shape with one run.
 }
 ```
 
-Retrying the same ERP ID and version under the same parent returns HTTP 200 with its existing
-runs. An optional `Idempotency-Key` header (1 to 128 characters) also makes an upload request
-idempotent within its parent, including simple uploads.
+Retrying the same ERP ID and version under the same parent with identical JSON content returns
+HTTP 200 with its existing runs. Whitespace and object key order leave the digest unchanged.
+Different content for that ID and version returns HTTP 409 with
+`{"error": "erp_version_conflict"}`. An optional `Idempotency-Key` header (1 to 128 characters)
+also makes an upload request idempotent within its parent, including simple uploads.
 
 The internal `POST /external-results` route accepts `platform_run_id` (the platform request ID),
 `callback_url`, `parent_run_id`, `parent_engine_run_id`, and either `erp_json` (the original ERP
@@ -339,7 +359,8 @@ external hypothesis number in `X-External-Hypothesis-Offset`.
 
 ### Errors
 
-Invalid uploads return HTTP 422 with field paths. JSON values must be actual finite numbers,
+Invalid uploads, including those over a value or CSV row limit, return HTTP 422 with field paths.
+JSON values must be actual finite numbers,
 including in summary fields. Boolean values, numeric strings and nulls are invalid.
 
 ```json

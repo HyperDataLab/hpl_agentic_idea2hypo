@@ -667,6 +667,16 @@ describe('experiments (stage 2)', () => {
     expect(await deps.store.getRun('run-2')).toBeNull();
   });
 
+  it('passes through an ERP version conflict without registering new runs', async () => {
+    await completedParent();
+    const body = { error: 'erp_version_conflict' };
+    deps.engine = async () => Response.json(body, { status: 409 });
+    const response = await postExternal(dropout);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual(body);
+    expect(await deps.store.listRuns('proj-1', 10, { kind: 'external', parent: 'run-1' })).toHaveLength(0);
+  });
+
   it('rejects unsuitable parents and unknown hypotheses before contacting the engine', async () => {
     await start();
     const unfinished = await postExternal();

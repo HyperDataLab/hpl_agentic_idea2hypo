@@ -687,7 +687,7 @@ class RunService:
     async def create_external_runs(
         self, req: ExternalResultsRequest, *, hypothesis_offset: int = 0
     ) -> tuple[dict[str, Any], bool]:
-        """Record one completed external run per confirmatory primary comparison."""
+        """Record each confirmatory primary comparison once per linked planned hypothesis."""
         request_key = external.digest(["request", req.parent_run_id, req.platform_run_id])
         async with self.edit_lock(f"external:{req.parent_run_id}"):
             try:
@@ -698,15 +698,21 @@ class RunService:
     async def _create_external_batch(
         self, req: ExternalResultsRequest, request_key: str, offset: int
     ) -> tuple[dict[str, Any], bool]:
-        if receipt := await self.external_receipts.read(request_key):
-            return await self._external_response(receipt), False
+        request_receipt = await self.external_receipts.read(request_key)
+        is_erp = req.erp_json is not None or (
+            isinstance(req.upload, dict) and req.upload.get("schema") == ERP_SCHEMA
+        )
+        if request_receipt and not is_erp:
+            return await self._external_response(request_receipt), False
         try:
             events_url = validate_callback_url(req.callback_url, self.config.api)
         except ValueError as exc:
             raise external.InvalidUpload([{"field": "callback_url", "message": str(exc)}]) from exc
 
         erp, erp_bytes, simple = self._prepare_external(req, request_key)
-        selections = external_erp.validate_erp(erp, shape_checked=simple is not None)
+        selections = (
+            [external_erp.simple_selection(erp)] if simple else external_erp.validate_erp(erp)
+        )
         version = erp["version"]
         version = int(version) if version == int(version) else version
         package_key = (
@@ -714,22 +720,37 @@ class RunService:
             if simple
             else external.digest(["erp", req.parent_run_id, erp["erp_id"], version])
         )
+        upload_digest = external.digest(simple.record() if simple else erp)
         if package_key != request_key and (
             receipt := await self.external_receipts.read(package_key)
         ):
+            if "upload_digest" in receipt:
+                stored_digest = receipt["upload_digest"]
+                if stored_digest != upload_digest:
+                    raise ServiceError(409, {"code": "erp_version_conflict"})
+                state = await self._external_response(receipt)
+            else:
+                # Older receipts carry only the run IDs. Their records already stored the digest.
+                state = await self._external_response(receipt)
+                stored_digest = self.record(receipt["run_ids"][0])["upload_digest"]
+                if stored_digest != upload_digest:
+                    raise ServiceError(409, {"code": "erp_version_conflict"})
+                receipt["upload_digest"] = stored_digest
+                await self.external_receipts.write(package_key, receipt)
             await self.external_receipts.write(request_key, receipt)
-            return await self._external_response(receipt), False
+            return state, False
+        if request_receipt:
+            return await self._external_response(request_receipt), False
 
         run_ids = [
             f"i2h-ext-{external.digest([package_key, i])[:32]}" for i in range(len(selections))
         ]
-        upload_digest = external.digest(simple.record() if simple else erp)
         existing = {}
         for run_id in run_ids:
             if self.store.exists(run_id) or (self.mirror and await self.mirror.restore(run_id)):
                 record = self.record(run_id)
                 if record["upload_digest"] != upload_digest:
-                    raise ServiceError(409, {"code": "ERP_VERSION_CONFLICT"})
+                    raise ServiceError(409, {"code": "erp_version_conflict"})
                 existing[run_id] = record
         if existing:
             # A partial retry uses the same archived bytes in every run, even if the
@@ -739,30 +760,47 @@ class RunService:
             erp_bytes = self._erp_bytes(erp)
 
         parents = await self._external_parent_hypotheses(req.parent_engine_run_id)
-        assigned = {r["erp_hypothesis_id"]: r["hypothesis_id"] for r in existing.values()}
-        outcomes = await asyncio.to_thread(
-            lambda: [external_erp.analyse_comparison(erp, item, simple) for item in selections]
+        tested = {h["hypothesis_id"] for _, _, h in selections}
+        hypotheses = erp["protocol"]["specification"]["hypotheses"]
+        by_id = {h["hypothesis_id"]: h for h in hypotheses}
+        matched = {
+            identifier: parent
+            for identifier, hypothesis in by_id.items()
+            if (parent := external_erp.parent_hypothesis(hypothesis, parents))
+        }
+        if simple:
+            if "id" not in simple.hypothesis:
+                matched = {}
+            elif not parents:
+                # The internal simple route also accepts a resolved stage-8 object.
+                matched = {simple.hypothesis["id"]: simple.hypothesis}
+        offset_key = external.digest(["hypothesis-offset", req.parent_run_id])
+        if self.mirror is not None and (reserved := await self.external_receipts.read(offset_key)):
+            offset = max(offset, reserved["hypothesis_offset"])
+        assigned = self._assign_external_hypothesis_ids(
+            req.parent_run_id,
+            offset,
+            parents,
+            matched,
+            existing,
+            [*(h["hypothesis_id"] for _, _, h in selections), *by_id],
         )
+        outcomes = await asyncio.to_thread(external_erp.analyse_selections, erp, selections, simple)
         erp_sha256 = hashlib.sha256(erp_bytes).hexdigest()
         for i, (run_id, mapped) in enumerate(zip(run_ids, outcomes, strict=True)):
             if run_id in existing:
                 continue
-            parent = (
-                external_erp.parent_hypothesis(mapped.hypothesis, parents)
-                if simple is None or "id" in simple.hypothesis
-                else None
-            )
-            if simple and simple.hypothesis.get("id") and not parents:
-                # The service-key-protected simple route also accepts a resolved stage-8 object.
-                parent = simple.hypothesis
             erp_hypothesis_id = mapped.hypothesis["hypothesis_id"]
-            identifier = assigned.get(erp_hypothesis_id) or (
-                parent["id"]
-                if parent
-                else self._external_hypothesis_id(req.parent_run_id, offset, parents)
+            identifier = assigned[erp_hypothesis_id]
+            parent = matched.get(erp_hypothesis_id)
+            if parent and parent["id"] != identifier:
+                parent = None
+            hypothesis = external_erp.mapped_hypothesis(
+                mapped,
+                identifier,
+                parent,
+                simple,
             )
-            assigned[erp_hypothesis_id] = identifier
-            hypothesis = external_erp.mapped_hypothesis(mapped, identifier, parent, simple)
             platform_id = (
                 req.platform_run_id if simple else f"run-ext-{run_id.removeprefix('i2h-ext-')}"
             )
@@ -779,6 +817,7 @@ class RunService:
                 "hypothesis_id": identifier,
                 "hypothesis": hypothesis,
                 "erp_hypothesis_id": erp_hypothesis_id,
+                "erp_hypothesis_ids": assigned,
                 "analysis_id": mapped.analysis["analysis_id"],
                 "verdict": mapped.outcome.verdict,
                 "erp_sha256": erp_sha256,
@@ -786,7 +825,15 @@ class RunService:
                 "usage": UsageMeter().snapshot(),
             }
             experiment.write_external_artifacts(
-                self.store, run_id, record, erp, erp_bytes, mapped, simple, first=i == 0
+                self.store,
+                run_id,
+                record,
+                erp,
+                erp_bytes,
+                mapped,
+                simple,
+                first=i == 0,
+                tested=tested,
             )
             if not req.inline_events:
                 self.deliveries.write_meta(
@@ -807,6 +854,21 @@ class RunService:
                 },
                 prompts_snapshot={},
             )
+        # The Worker can recover the offset for hypotheses with runs from D1.
+        # Keep reservations for untested hypotheses across engine restarts as well.
+        if self.mirror is not None:
+            untested_offset = max(
+                (
+                    int(identifier[1:])
+                    for h, identifier in assigned.items()
+                    if h not in tested and re.fullmatch(r"E[0-9]+", identifier)
+                ),
+                default=0,
+            )
+            if untested_offset > offset:
+                await self.external_receipts.write(
+                    offset_key, {"hypothesis_offset": untested_offset}
+                )
         for run_id in run_ids:
             record = self.record(run_id)
             self.store.claim_platform_id(record["platform_run_id"], run_id)
@@ -817,7 +879,7 @@ class RunService:
             if self.deliveries.read_meta(run_id):
                 self.deliveries.notify(run_id)
 
-        receipt = {"erp_id": erp["erp_id"], "run_ids": run_ids}
+        receipt = {"erp_id": erp["erp_id"], "run_ids": run_ids, "upload_digest": upload_digest}
         await self.external_receipts.write(package_key, receipt)
         if package_key != request_key:
             await self.external_receipts.write(request_key, receipt)
@@ -856,7 +918,7 @@ class RunService:
 
     @staticmethod
     def _erp_bytes(erp: dict) -> bytes:
-        return (json.dumps(erp, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        return (json.dumps(erp, separators=(",", ":"), ensure_ascii=False) + "\n").encode("utf-8")
 
     async def _external_parent_hypotheses(self, parent_id: str) -> dict[str, dict]:
         with contextlib.suppress(RunNotFoundError, ValueError, FileNotFoundError):
@@ -894,19 +956,37 @@ class RunService:
             )
         return {"erp_id": receipt["erp_id"], "runs": result}
 
-    def _external_hypothesis_id(self, parent_run_id: str, offset: int, parents: dict) -> str:
-        """Allocate under the parent lock, including runs still reaching D1."""
+    def _assign_external_hypothesis_ids(
+        self,
+        parent_run_id: str,
+        offset: int,
+        parents: dict,
+        matched: dict,
+        existing: dict,
+        erp_ids: list[str],
+    ) -> dict[str, str]:
+        """Allocate IDs under the parent lock and reuse the full map on a partial retry."""
+        assigned = {erp_id: h["id"] for erp_id, h in matched.items()}
+        for record in existing.values():
+            assigned.update(record.get("erp_hypothesis_ids", {}))
+            assigned[record["erp_hypothesis_id"]] = record["hypothesis_id"]
+        used = set(assigned.values()) | parents.keys()
         latest = offset
         for run_id in self.store.list_run_ids():
             record = self.record(run_id)
             if record.get("kind") == external.KIND and record.get("parent_run_id") == parent_run_id:
-                identifier = record.get("hypothesis_id", "")
-                if re.fullmatch(r"E[0-9]+", identifier):
-                    latest = max(latest, int(identifier[1:]))
-        number = latest + 1
-        while f"E{number}" in parents:
-            number += 1
-        return f"E{number}"
+                identifiers = record.get("erp_hypothesis_ids", {}).values()
+                for identifier in (*identifiers, record["hypothesis_id"]):
+                    if re.fullmatch(r"E[0-9]+", identifier):
+                        latest = max(latest, int(identifier[1:]))
+        for erp_id in erp_ids:
+            if erp_id in assigned:
+                continue
+            latest += 1
+            while f"E{latest}" in used:
+                latest += 1
+            assigned[erp_id] = f"E{latest}"
+        return assigned
 
     async def _answer_experiment_gate(
         self, run_id: str, gate_id: str, body: GateAnswerRequest

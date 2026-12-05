@@ -281,6 +281,7 @@ def write_external_artifacts(
     simple: external.Upload | None,
     *,
     first: bool,
+    tested: set[str],
 ) -> None:
     art = store.artifacts(run_id)
     plan = external_erp.build_plan(
@@ -313,7 +314,9 @@ def write_external_artifacts(
         uploaded_figures=figures,
         cards=parent_cards(store, record),
     )
-    add_erp_evidence(pack, erp, mapped, first=first)
+    add_erp_evidence(
+        pack, erp, mapped, first=first, hypothesis_ids=record["erp_hypothesis_ids"], tested=tested
+    )
     write_bytes_atomic(art.path(PLAN_STAGE, "erp.json"), erp_bytes)
     if simple:
         art.write_json(PLAN_STAGE, "upload.json", simple.record())

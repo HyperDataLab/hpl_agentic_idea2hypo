@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+from collections import Counter
+
 import pytest
 
-from idea2hypothesis.experiment import analysis, external_erp
+from idea2hypothesis.experiment import analysis, external, external_erp
 from idea2hypothesis.experiment.erp import check_erp, erp_analyses, erp_counts, shape_errors
 from idea2hypothesis.experiment.external import InvalidUpload
 from tests.fixtures.fixture_external import external_example
@@ -160,19 +162,20 @@ def test_data_origin(methods: list, uri: str, citation: str, personal: bool, exp
     assert external_erp.data_origin(erp) == expected
 
 
-def test_recomputation_uses_reported_confidence_level_and_changes_verdict() -> None:
+def test_recomputation_uses_fixed_confidence_level_and_changes_verdict() -> None:
     erp = external_example("erp-dropout")
     comparison = erp["results"]["comparisons"][0]
     differences = [-0.10, -0.13, -0.12, -0.15, -0.11]
-    comparison.update(ci_level=0.9, per_seed=differences)
+    comparison.update(ci_level=0.8, per_seed=differences)
     result = external_erp.analyse_comparison(erp, external_erp.validate_erp(erp)[0])
     assert result.outcome.source == "computed"
     assert result.outcome.verdict == "not_supported"
-    assert (result.outcome.ci_low, result.outcome.ci_high) == analysis.bootstrap_ci(
-        differences, level=0.9
-    )
+    assert result.outcome.ci_level == 0.95
+    assert (result.outcome.ci_low, result.outcome.ci_high) == analysis.bootstrap_ci(differences)
     assert result.recomputation is not None
     assert result.recomputation["reported"]["estimate"] == 0.111268
+    assert result.recomputation["reported"]["ci_level"] == 0.8
+    assert result.recomputation["computed"]["ci_level"] == 0.95
     assert result.recomputation["computed"]["estimate"] == pytest.approx(-0.122)
     assert result.recomputation["mismatch"] is True
 
@@ -191,6 +194,76 @@ def test_recompute_observations(key: str | None, paired: bool) -> None:
     assert result.outcome.estimate == pytest.approx(0.11124)
     assert (result.design == "paired") is paired
     assert (result.outcome.differences is not None) is paired
+
+
+@pytest.mark.parametrize("paired", [True, False])
+def test_small_erp_sample_is_inconclusive(paired: bool) -> None:
+    erp = external_example("erp-dropout")
+    primary = erp["results"]["comparisons"][0]
+    if paired:
+        primary["per_seed"] = [0.1, 0.2, 0.2, 0.3]
+        reason = "only 4 paired units; at least 5 paired units are needed"
+    else:
+        primary["per_seed"] = None
+        primary["run_ids"].remove(primary["run_ids"][0])
+        reason = "only 4 observations in the smaller arm; at least 5 per arm are needed"
+    result = external_erp.analyse_comparison(erp, external_erp.validate_erp(erp)[0])
+    assert result.outcome.verdict == "inconclusive"
+    assert result.outcome.verdict_rule == reason
+
+
+@pytest.mark.parametrize(("level", "verdict"), [(0.4, "inconclusive"), (0.90, "supported")])
+def test_reported_erp_interval_requires_at_least_90_percent(level: float, verdict: str) -> None:
+    erp = external_example("erp-dropout")
+    for obs in erp["results"]["observations"]:
+        obs.update(status="not_recorded", value=None)
+    primary = erp["results"]["comparisons"][0]
+    primary.update(per_seed=None, ci_level=level)
+    result = external_erp.analyse_comparison(erp, external_erp.validate_erp(erp)[0]).outcome
+    assert (result.source, result.ci_level, result.verdict) == ("author_reported", level, verdict)
+    if level < 0.90:
+        assert result.verdict_rule == "the reported interval level is below 0.90"
+
+
+@pytest.mark.parametrize("level", [0, 1, -0.1, 1.1])
+def test_erp_rejects_out_of_range_interval_level(level: float) -> None:
+    erp = external_example("erp-dropout")
+    erp["results"]["comparisons"][0]["ci_level"] = level
+    with pytest.raises(InvalidUpload) as error:
+        external_erp.validate_erp(erp)
+    assert error.value.errors[0]["field"] == "results.comparisons[0].ci_level"
+
+
+def test_large_erp_per_seed_uses_paired_t_interval() -> None:
+    erp = external_example("erp-dropout")
+    erp["results"]["comparisons"][0]["per_seed"] = [1, 3] * 1_000 + [2]
+    outcome = external_erp.analyse_comparison(erp, external_erp.validate_erp(erp)[0]).outcome
+    assert outcome.ci_method == "paired Student t interval"
+    assert outcome.ci_low == pytest.approx(2 - 1.961151 / 2001**0.5)
+    assert outcome.ci_high == pytest.approx(2 + 1.961151 / 2001**0.5)
+
+
+def test_erp_rejects_more_than_100000_per_seed_values() -> None:
+    erp = external_example("erp-dropout")
+    erp["results"]["comparisons"][0]["per_seed"] = [1] * 100_001
+    with pytest.raises(InvalidUpload) as error:
+        external_erp.validate_erp(erp)
+    assert error.value.errors[0]["field"] == "results.comparisons[0].per_seed"
+
+
+def test_erp_observations_limit_is_per_arm(monkeypatch: pytest.MonkeyPatch) -> None:
+    erp = external_example("erp-fl")
+    erp["results"]["comparisons"][0]["per_seed"] = None
+    counts = Counter(obs["run_id"] for obs in erp["results"]["observations"])
+    limit = sum(list(counts.values())[:16])
+    monkeypatch.setattr(external, "MAX_VALUES", limit)
+    assert external_erp.validate_erp(erp)
+    erp["results"]["observations"].append(
+        {**erp["results"]["observations"][0], "observation_id": "additional"}
+    )
+    with pytest.raises(InvalidUpload) as error:
+        external_erp.validate_erp(erp)
+    assert error.value.errors[0]["field"] == "results.observations"
 
 
 def test_decision_boundary_minimum_and_missing_interval() -> None:

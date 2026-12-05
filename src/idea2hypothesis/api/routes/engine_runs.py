@@ -102,6 +102,10 @@ async def external_results(
         ]
     except InvalidUpload as exc:
         errors = exc.errors
+    except ServiceError as exc:
+        if exc.status == 409 and exc.detail == {"code": "erp_version_conflict"}:
+            return JSONResponse(status_code=409, content={"error": "erp_version_conflict"})
+        raise
     else:
         if not created:
             response.status_code = status.HTTP_200_OK
