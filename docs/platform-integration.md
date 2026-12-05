@@ -127,7 +127,7 @@ the parts are translated and delivered at once instead of when the stage complet
 
 | Stage | Sent while it runs |
 | --- | --- |
-| 4 collect | `literature.request` + `literature.batch` after each query (planned queries only) |
+| 4 collect | `literature.request` + `literature.batch` after each query (planned queries only); a source that failed for the query adds `error` to its batch: `reason` (`quota_exhausted`, `rate_limited`, `error`), `until` (ISO time, for a spent quota), `keyless` (no account with an API key), `cached` (hits served from the result cache) |
 | 5 screen | `screen.criteria` and the `prefiltered` rejections first, then per scored batch its `screen.scored` points and `screen.rejected` papers; `screen.kept` follows the final, capped shortlist |
 | 6 read | one `card.extracted` per card |
 | 8 hypothesize | `debate.turn` threads, one per hypothesis of each perspective; `hypothesis.drafted` and `rule.checked` before the novelty check |

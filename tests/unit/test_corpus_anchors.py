@@ -64,11 +64,26 @@ def paper_model(doi: str | None, sections: list[tuple[str, str, str]]) -> dict[s
                 for i, r, t in sections
             ],
             "blocks": [
-                {"id": f"b{i}", "sectionId": i, "kind": "body", "page": 1,
-                 "text": f"{t} text  of the paper.", "textHash": "h"}
+                {
+                    "id": f"b{i}",
+                    "sectionId": i,
+                    "kind": "body",
+                    "page": 1,
+                    "text": f"{t} text  of the paper.",
+                    "textHash": "h",
+                }
                 for i, _, t in sections
-            ] + [{"id": "r1", "sectionId": "s9", "kind": "reference", "page": 3,
-                  "text": "A reference.", "textHash": "h"}],  # fmt: skip
+            ]
+            + [
+                {
+                    "id": "r1",
+                    "sectionId": "s9",
+                    "kind": "reference",
+                    "page": 3,
+                    "text": "A reference.",
+                    "textHash": "h",
+                }
+            ],  # fmt: skip
             "references": [],
         },
     }

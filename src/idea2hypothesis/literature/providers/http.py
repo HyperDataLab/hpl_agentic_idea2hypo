@@ -30,6 +30,10 @@ class RateLimited(ProviderError):
     """The provider kept answering 429 (or its circuit breaker is open) for one account."""
 
 
+class AccountRejected(ProviderError):
+    """The provider refused one account's credentials (HTTP 401/403): try the next account."""
+
+
 class QuotaExhausted(RateLimited):
     """The provider asked us to wait longer than a run can (daily quota spent, Retry-After hours).
 
@@ -233,6 +237,8 @@ async def request_with_retry(
                 continue
             if status in _RETRYABLE_STATUS:
                 last_error = f"HTTP {status}"
+            elif status in (401, 403) and account:
+                raise AccountRejected(f"{label}: HTTP {status} (credentials rejected)")
             else:
                 raise ProviderError(f"{label}: HTTP {status}")
         if attempt < max_retries - 1:
@@ -259,27 +265,33 @@ async def request_rotating(
 ) -> httpx.Response:
     """:func:`request_with_retry` with each account in turn until one is not rate limited.
 
+    An account whose credentials the provider refuses (HTTP 401/403) is skipped the same way.
+
     ``prepare(account)`` returns the keyword arguments of that account (``params``, ``headers``,
     and optionally ``breaker`` or ``max_retries``), merged over ``common``. When every account is
     rate limited the error says so; it is a :class:`QuotaExhausted` (with the earliest time any
     account frees up) when every account's quota is spent.
     """
-    failures: list[RateLimited] = []
+    failures: list[ProviderError] = []
     for account in accounts:
         kwargs = {**common, **prepare(account)}
         try:
             return await request_with_retry(
                 client, method, url, provider=provider, account=account.id, **kwargs
             )
-        except RateLimited as exc:
+        except (RateLimited, AccountRejected) as exc:
             failures.append(exc)
-            logger.info("%s account %s rate limited; trying the next one", provider, account.id)
+            logger.info("%s account %s failed (%s); trying the next one", provider, account.id, exc)
     if not failures:
         raise ProviderError(f"{provider}: no account to use")
     if len(failures) == 1:
         raise failures[0]
-    quotas = [f for f in failures if isinstance(f, QuotaExhausted)]
     detail = "; ".join(str(f) for f in failures[:4])
+    limited = [f for f in failures if isinstance(f, RateLimited)]
+    if len(limited) < len(failures):
+        # At least one account's credentials were refused: not a quota the run can wait out.
+        raise ProviderError(f"{provider}: no account worked ({detail})")
+    quotas = [f for f in failures if isinstance(f, QuotaExhausted)]
     if len(quotas) == len(failures):
         first = min(quotas, key=lambda f: f.until)
         raise QuotaExhausted(

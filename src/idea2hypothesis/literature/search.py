@@ -148,19 +148,42 @@ class MultiSourceSearch:
                 stats.rate_limited += 1
             if isinstance(exc, QuotaExhausted):
                 stats.retry_at = min(stats.retry_at or exc.until, exc.until)
+            failure = failure_of(exc)
+            report.query_errors.setdefault(query, {})[provider.name] = failure
             cached = self._cache.get(provider.name, query, limit, year_min) if self._cache else None
             if cached:
+                failure["cached"] = len(cached)
                 stats.served_from_cache += len(cached)
                 stats.papers += len(cached)
                 return cached
             return []
         except (httpx.HTTPError, ValueError, KeyError) as exc:
             stats.errors.append(f"{query!r}: unexpected {type(exc).__name__}")
+            report.query_errors.setdefault(query, {})[provider.name] = {"reason": "error"}
             return []
         stats.papers += len(papers)
         if self._cache:
             self._cache.put(provider.name, query, limit, year_min, papers)
         return papers
+
+
+def failure_of(exc: ProviderError) -> dict[str, Any]:
+    """Why a provider gave nothing for a query, for the run's progress and ``search_meta.json``.
+
+    ``reason`` is ``quota_exhausted`` (with ``until``, a UNIX time), ``rate_limited`` or
+    ``error``; ``keyless`` is set when no account with an API key was configured. Never a key.
+    """
+    out: dict[str, Any]
+    if isinstance(exc, QuotaExhausted):
+        out = {"reason": "quota_exhausted", "until": exc.until}
+    elif isinstance(exc, RateLimited):
+        out = {"reason": "rate_limited"}
+    else:
+        out = {"reason": "error"}
+    text = str(exc)
+    if ":public" in text or "[public]" in text or "no API key" in text:
+        out["keyless"] = True
+    return out
 
 
 def _common(cfg: LiteratureConfig, sleep: Callable[[float], Awaitable[None]]) -> dict[str, Any]:
