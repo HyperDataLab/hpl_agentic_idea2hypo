@@ -20,14 +20,53 @@ from idea2hypothesis.literature.lab import LabGateway
 from idea2hypothesis.literature.providers.http import ProviderError
 
 TEI = "{http://www.tei-c.org/ns/1.0}"
-#: Characters of body text sent to the model per paper (sections in order, then cut).
+#: Characters of body text sent to the model per paper, allocated by section role.
 MAX_CHARS = 24000
+
+_ROLE_PRIORITY = {"": 1, "introduction": 2, "background": 3, "appendix": 4}
+_ROLE_KEYWORDS = {
+    "appendix": r"appendix|appendices|supplementary",
+    "results": r"results?|findings?",
+    "limitations": r"limitations?|threats? to validity",
+    "discussion": r"discussion|analysis",
+    "conclusion": r"conclusions?|future work|summary",
+    "background": r"background|related work|literature review|preliminaries",
+    "introduction": r"introduction",
+    "experiments": r"experiment(?:s|al)?|evaluations?|set ?up|datasets?",
+    "method": r"methods?|methodolog(?:y|ies)|approach(?:es)?|models?|design|framework|architecture",
+}
+_ROLE_ALIASES = {
+    "related_work": "background",
+    "methods": "method",
+    "methodology": "method",
+    "approach": "method",
+    "experiment": "experiments",
+    "evaluation": "experiments",
+    "experimental_setup": "experiments",
+    "result": "results",
+    "findings": "results",
+    "limitation": "limitations",
+    "conclusions": "conclusion",
+    "future_work": "conclusion",
+    "supplementary": "appendix",
+}
+
+
+def infer_role(heading: str) -> str:
+    """Infer a section role from its heading, or return an empty string."""
+    heading = re.sub(r"^\s*\d+(?:\.\d+)*[.)]?\s*", "", heading.lower())
+    heading = re.sub(r"[-_\s]+", " ", heading)
+    for role, keywords in _ROLE_KEYWORDS.items():
+        if re.search(rf"\b(?:{keywords})\b", heading):
+            return role
+    return ""
 
 
 @dataclass(frozen=True)
 class Section:
     heading: str
     text: str
+    role: str = ""
 
 
 @dataclass(frozen=True)
@@ -36,16 +75,23 @@ class FullText:
     sections: tuple[Section, ...] = field(default_factory=tuple)
 
     def excerpt(self, limit: int = MAX_CHARS) -> list[dict[str, str]]:
-        """Sections in reading order until ``limit`` characters; the last one may be cut."""
-        out: list[dict[str, str]] = []
+        """Budget by role, cut the last selection if needed, and return in reading order."""
+        by_priority = sorted(
+            enumerate(self.sections), key=lambda item: _ROLE_PRIORITY.get(item[1].role, 0)
+        )
+        out: dict[int, dict[str, str]] = {}
         left = limit
-        for section in self.sections:
+        for index, section in by_priority:
             if left <= 0:
                 break
             text = section.text[:left]
-            out.append({"heading": section.heading, "text": text})
+            if not text:
+                continue
+            out[index] = {"heading": section.heading, "text": text}
+            if section.role:
+                out[index]["role"] = section.role
             left -= len(text)
-        return out
+        return [out[index] for index in sorted(out)]
 
 
 class FulltextPort(Protocol):
@@ -86,15 +132,22 @@ def parse_paper_model(model: Any) -> FullText:
     abstract = str(metadata.get("abstract") or "").strip()
     sections: list[Section] = []
     for section in document.get("sections") or []:
-        if not isinstance(section, dict) or section.get("role") in _SKIP_ROLES:
+        if not isinstance(section, dict):
+            continue
+        role = re.sub(r"[\s-]+", "_", str(section.get("role") or "").strip().lower())
+        if role in _SKIP_ROLES:
             continue
         body = "\n".join(texts.get(str(section.get("id")), []))
         if not body:
             continue
-        if section.get("role") == "abstract":
+        if role == "abstract":
             abstract = abstract or body
             continue
-        sections.append(Section(heading=str(section.get("title") or ""), text=body))
+        heading = str(section.get("title") or "")
+        role = _ROLE_ALIASES.get(role, role)
+        if role not in _ROLE_KEYWORDS:
+            role = infer_role(heading)
+        sections.append(Section(heading=heading, text=body, role=role))
     return FullText(abstract=abstract, sections=tuple(sections))
 
 
@@ -113,7 +166,8 @@ def parse_tei(xml: str) -> FullText:
             paragraphs = [_text(p) for p in div.findall(f"{TEI}p")]
             text = "\n".join(p for p in paragraphs if p)
             if text:
-                sections.append(Section(heading=_text(head) if head is not None else "", text=text))
+                heading = _text(head) if head is not None else ""
+                sections.append(Section(heading=heading, text=text, role=infer_role(heading)))
     return FullText(abstract=abstract, sections=tuple(sections))
 
 

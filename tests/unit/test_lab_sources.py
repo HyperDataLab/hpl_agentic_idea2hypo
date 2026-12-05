@@ -120,12 +120,69 @@ def test_parse_tei() -> None:
     text = parse_tei(TEI)
     assert text.abstract == "Short abstract."
     assert text.sections == (
-        Section("Methods", "We measured sleep with actigraphy in 120 students."),
-        Section("Results", "Scores rose by 8.2 points.\nEffect held."),
+        Section("Methods", "We measured sleep with actigraphy in 120 students.", "method"),
+        Section("Results", "Scores rose by 8.2 points.\nEffect held.", "results"),
     )
     assert text.excerpt(60) == [
-        {"heading": "Methods", "text": "We measured sleep with actigraphy in 120 students."},
-        {"heading": "Results", "text": "Scores ros"},
+        {"heading": "Methods", "text": "We measured sleep with actigraphy in 120 students.",
+         "role": "method"},
+        {"heading": "Results", "text": "Scores ros", "role": "results"},
+    ]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("heading", "role"),
+    [
+        ("1 Introduction", "introduction"),
+        ("2. Related Work", "background"),
+        ("3.1 MODEL ARCHITECTURE", "method"),
+        ("4.1 Experimental Setup", "experiments"),
+        ("4.2 Experimental results", "results"),
+        ("Results and Discussion", "results"),
+        ("Analysis", "discussion"),
+        ("Limitations and future work", "limitations"),
+        ("Threats to Validity", "limitations"),
+        ("Conclusion and Future Work", "conclusion"),
+        ("Appendix A: Additional Results", "appendix"),
+        ("Acknowledgements", ""),
+    ],
+)
+def test_parse_tei_infers_roles(heading: str, role: str) -> None:
+    text = parse_tei(
+        f'<TEI xmlns="http://www.tei-c.org/ns/1.0"><text><body>'
+        f"<div><head>{heading}</head><p>Text</p></div></body></text></TEI>"
+    )
+    assert text.sections == (Section(heading, "Text", role),)
+
+
+def test_fulltext_excerpt_prioritises_roles_and_preserves_reading_order() -> None:
+    text = FullText(
+        sections=(
+            Section("Introduction", "intro", "introduction"),
+            Section("Related Work", "prior work", "background"),
+            Section("Other", "x"),
+            Section("Results", "1234", "results"),
+            Section("Discussion", "abcd", "discussion"),
+            Section("Appendix", "extra", "appendix"),
+        )
+    )
+    assert text.excerpt(6) == [
+        {"heading": "Results", "text": "1234", "role": "results"},
+        {"heading": "Discussion", "text": "ab", "role": "discussion"},
+    ]
+    assert text.excerpt(10) == [
+        {"heading": "Introduction", "text": "i", "role": "introduction"},
+        {"heading": "Other", "text": "x"},
+        {"heading": "Results", "text": "1234", "role": "results"},
+        {"heading": "Discussion", "text": "abcd", "role": "discussion"},
+    ]
+    assert text.excerpt() == [
+        {"heading": "Introduction", "text": "intro", "role": "introduction"},
+        {"heading": "Related Work", "text": "prior work", "role": "background"},
+        {"heading": "Other", "text": "x"},
+        {"heading": "Results", "text": "1234", "role": "results"},
+        {"heading": "Discussion", "text": "abcd", "role": "discussion"},
+        {"heading": "Appendix", "text": "extra", "role": "appendix"},
     ]
 
 
