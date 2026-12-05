@@ -15,7 +15,7 @@ from idea2hypothesis.stages import literature_screen as screen
 from idea2hypothesis.stages.base import gather_limited
 from idea2hypothesis.stages.literature_collect import expand_queries
 from idea2hypothesis.stages.search_strategy import sanitize_queries, shorten_query
-from idea2hypothesis.stages.synthesis import card_view
+from idea2hypothesis.stages.synthesis import card_view, evidence_summary, render_synthesis_markdown
 
 
 def test_shorten_query_keeps_keywords_and_suffix() -> None:
@@ -128,6 +128,28 @@ def test_card_view_drops_null_fields_and_truncates() -> None:
     view = card_view(card)
     assert set(view) == {"card_id", "title", "year", "problem", "findings"}
     assert len(view["problem"]) == 600
+
+
+@pytest.mark.parametrize("scope", ["abstract", "full_text"])
+def test_card_view_includes_evidence_scope(scope: str) -> None:
+    view = card_view({"card_id": "card-p-1", "title": "T", "evidence_scope": scope})
+    assert view["scope"] == scope and "evidence_scope" not in view
+
+
+def test_synthesis_evidence_summary_counts_cards_by_scope() -> None:
+    cards = [{"evidence_scope": s} for s in ("full_text", "full_text", "abstract", "other")]
+    cards.append({})
+    assert evidence_summary(cards) == {"full_text_cards": 2, "abstract_cards": 3, "cards": 5}
+
+
+def test_synthesis_markdown_renders_evidence_when_present() -> None:
+    synthesis = {"overview": "Overview.", "clusters": [], "gaps": []}
+    assert render_synthesis_markdown(synthesis).startswith("# Synthesis\n\nOverview.\n")
+    evidence = {"full_text_cards": 3, "abstract_cards": 3, "cards": 6}
+    assert render_synthesis_markdown({**synthesis, "evidence": evidence}).startswith(
+        "# Synthesis\n\n"
+        "Evidence: 3 of 6 cards read in full text; 3 from abstracts only.\n\nOverview.\n"
+    )
 
 
 def test_unsupported_numbers_ignores_single_digits_and_numbers_in_sources() -> None:

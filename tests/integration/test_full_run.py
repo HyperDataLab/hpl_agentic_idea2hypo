@@ -7,9 +7,12 @@ from pathlib import Path
 
 import pytest
 
-from idea2hypothesis.pipeline.models import RunStatus
+from idea2hypothesis.pipeline.models import RunStatus, Stage, StageContext
 from idea2hypothesis.pipeline.runner import run_pipeline
+from idea2hypothesis.stages import synthesis
+from idea2hypothesis.stages.base import compact_json
 from tests.conftest import make_services, request
+from tests.fixtures import FixtureLLM
 
 SPEC_ARTIFACTS = {
     1: ["goal.json", "goal.md", "hardware_profile.json"],
@@ -66,6 +69,48 @@ async def test_hypotheses_reference_real_gaps_and_cards(auto_services) -> None:
         assert set(h["evidence_refs"]) & cards
 
 
+async def test_synthesis_writes_evidence_for_prompt_cards_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    refs = {"sub_question_ids": ["SQ1"], "card_ids": ["card-p-1", "card-p-2"]}
+    llm = FixtureLLM(overrides={"synthesis": {
+        "clusters": [
+            {"id": "C1", "title": "Duration", "card_ids": ["card-p-1"]},
+            {"id": "C2", "title": "Timing", "card_ids": ["card-p-2"]},
+        ],
+        "gaps": [{"id": f"G{i}", "text": text, **refs} for i, text in
+                 enumerate(("Study design", "Measurement"), start=1)],
+        "evidence": {"cards": 99},
+    }})  # fmt: skip
+    services = make_services(tmp_path, llm=llm)
+    art = services.store.artifacts("synthesis-test")
+    art.write_json(2, "problem_tree.json", {"sub_questions": [{"id": "SQ1", "text": "Sleep?"}]})
+    cards = [
+        {"card_id": f"card-p-{i}", "title": f"Paper {i}", "findings": "f", "evidence_scope": scope}
+        for i, scope in enumerate(("full_text", "abstract", "full_text"), start=1)
+    ]
+    for card in cards:
+        art.write_json(6, f"cards/{card['card_id']}.json", card)
+    budget = len(compact_json([synthesis.card_view(card) for card in cards[:2]]))
+    monkeypatch.setattr(synthesis, "MAX_CARDS_CHARS", budget)
+    ctx = StageContext(
+        run_id="synthesis-test", attempt=1, stage=Stage.SYNTHESIS, topic="Sleep", domains=(),
+        constraints=(), config=services.config, llm=llm, literature=services.literature,
+        prompts=services.prompts, artifacts=art,
+    )  # fmt: skip
+
+    warnings = await synthesis.run(ctx)
+
+    assert warnings == ["cards were truncated to fit the synthesis prompt budget"]
+    views = llm.calls[0].section_json("Cards:\n")
+    assert [(v["card_id"], v["scope"]) for v in views] == [
+        ("card-p-1", "full_text"), ("card-p-2", "abstract"),
+    ]  # fmt: skip
+    assert art.read_json(7, "synthesis.json")["evidence"] == {
+        "full_text_cards": 1, "abstract_cards": 1, "cards": 2,
+    }  # fmt: skip
+
+
 async def test_off_topic_papers_are_rejected_with_reasons(auto_services) -> None:
     result = await run_pipeline(request(), auto_services)
     art = auto_services.store.artifacts(result.run_id)
@@ -110,8 +155,6 @@ async def test_usage_is_tracked_and_cost_absent_without_pricing(auto_services) -
 
 
 async def test_cost_is_reported_when_responses_are_priced(tmp_path: Path) -> None:
-    from tests.fixtures import FixtureLLM
-
     services = make_services(tmp_path, llm=FixtureLLM(cost_per_call=0.01), review={"mode": "auto"})
     result = await run_pipeline(request(), services)
     assert result.usage["cost_usd"] == pytest.approx(0.01 * result.usage["calls"])

@@ -809,6 +809,7 @@ def _card_extracted(
         "cite_key": card.get("cite_key"),
         "title": card.get("title"),
         "evidence_scope": card.get("evidence_scope"),
+        "fulltext_source": card.get("fulltext_source"),
         "unknown_fields": [k for k in _CARD_FIELDS if card.get(k) is None],
     }
     payload.update({k: card.get(k) or "" for k in _CARD_FIELDS})

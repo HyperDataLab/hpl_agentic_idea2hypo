@@ -339,6 +339,8 @@ stages:
       schools of thought and identify research gaps that the cards actually support.
     user: |
       Produce a synthesis (topic clusters, tensions, research gaps) from the knowledge cards.
+      Each card has a "scope", and cards with scope "abstract" were read from the abstract only,
+      so treat them as weaker evidence and avoid stating numbers, methods or results they lack.
 
       Requirements:
       - At least 2 clusters and at least 2 research gaps.
