@@ -141,6 +141,31 @@ interface SourceAccountRow extends Omit<SourceAccountRecord, 'enabled'> {
 
 const toSourceAccount = (row: SourceAccountRow): SourceAccountRecord => ({ ...row, enabled: Boolean(row.enabled) });
 
+/** The lab's shared model (sharedLlm.ts, D1 shared_llm), with its key: only the Worker sees this. */
+export interface SharedLlmRecord {
+  base_url: string;
+  api_key: string;
+  model: string;
+  role_models: Record<string, string>;
+  enabled: boolean;
+  updated_by: string;
+  updated_at: string;
+}
+interface SharedLlmRow extends Omit<SharedLlmRecord, 'enabled' | 'role_models'> {
+  enabled: number;
+  role_models: string;
+}
+
+function roleModels(text: string): Record<string, string> {
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return Object.fromEntries(Object.entries(parsed).filter(([, v]) => typeof v === 'string' && v)) as Record<string, string>;
+  } catch {
+    return {};
+  }
+}
+
 export const normalEmail = (email: string) => email.trim().toLowerCase();
 
 export class Store {
@@ -389,5 +414,48 @@ export class Store {
 
   async deleteSourceAccount(id: string): Promise<void> {
     await this.db.prepare(`DELETE FROM source_accounts WHERE id = ?`).bind(id).run();
+  }
+
+  async getSharedLlm(): Promise<SharedLlmRecord | null> {
+    const row = await this.db.prepare(`SELECT * FROM shared_llm WHERE id = 'lab'`).first<SharedLlmRow>();
+    if (!row) return null;
+    return {
+      base_url: row.base_url,
+      api_key: row.api_key,
+      model: row.model,
+      role_models: roleModels(row.role_models),
+      enabled: Boolean(row.enabled),
+      updated_by: row.updated_by,
+      updated_at: row.updated_at,
+    };
+  }
+
+  /** Writes the one row, whole. */
+  async putSharedLlm(
+    input: { base_url: string; api_key: string; model: string; role_models: Record<string, string>; enabled: boolean },
+    updatedBy: string,
+  ): Promise<void> {
+    await this.db
+      .prepare(
+        `INSERT INTO shared_llm (id, base_url, api_key, model, role_models, enabled, updated_by, updated_at)
+         VALUES ('lab', ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET base_url = excluded.base_url, api_key = excluded.api_key, model = excluded.model,
+           role_models = excluded.role_models, enabled = excluded.enabled, updated_by = excluded.updated_by,
+           updated_at = excluded.updated_at`,
+      )
+      .bind(
+        input.base_url,
+        input.api_key,
+        input.model,
+        JSON.stringify(input.role_models),
+        input.enabled ? 1 : 0,
+        normalEmail(updatedBy),
+        this.now(),
+      )
+      .run();
+  }
+
+  async deleteSharedLlm(): Promise<void> {
+    await this.db.prepare(`DELETE FROM shared_llm WHERE id = 'lab'`).run();
   }
 }
