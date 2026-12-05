@@ -123,6 +123,7 @@ class HttpError extends Error {
 const ID = /^[A-Za-z0-9][A-Za-z0-9_-]{2,80}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MIRROR_PATH = /^(?!.*\.\.)[A-Za-z0-9._\-/ ]{1,300}$/;
+const ERP_SCHEMA = 'platform.experiment_result/v1';
 // Stages 01-09 (stage 1) and 10-12 (stage 2, docs/stage2-experiments.md).
 const ARTIFACT_PATH = /^stage-(0[1-9]|1[0-2])\/(?!.*\.\.)[A-Za-z0-9._\-/]{1,200}$/;
 
@@ -130,7 +131,7 @@ function cors(origin: string | null, allowed: string[]): Record<string, string> 
   if (!origin || !allowed.includes(origin)) return {};
   return {
     'Access-Control-Allow-Origin': origin,
-    'Access-Control-Allow-Headers': 'authorization, content-type, last-event-id',
+    'Access-Control-Allow-Headers': 'authorization, content-type, idempotency-key, last-event-id',
     'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
     'Access-Control-Max-Age': '600',
     Vary: 'Origin',
@@ -268,7 +269,7 @@ async function launch(
   who: Identity,
   path: string,
   fields: Record<string, unknown>,
-): Promise<{ runId: string; status: string } | Response> {
+): Promise<{ runId: string; engineRunId: string; status: string } | Response> {
   const runId = deps.newId();
   const stub = deps.run(runId);
   await stub('/init', {
@@ -289,7 +290,7 @@ async function launch(
   }
   const started = (await response.json()) as { popper_run_id: string; status: string };
   await stub('/meta', { method: 'PATCH', body: JSON.stringify({ engineRunId: started.popper_run_id }) });
-  return { runId, status: started.status };
+  return { runId, engineRunId: started.popper_run_id, status: started.status };
 }
 
 async function startRun(deps: Deps, projectId: string, who: Identity, request: Request) {
@@ -331,6 +332,15 @@ async function findHypothesis(deps: Deps, engineRunId: string, id: string): Prom
   return found;
 }
 
+async function experimentParent(deps: Deps, parent: RunMeta) {
+  const record = await deps.store.getRun(parent.runId);
+  if (record && record.kind !== 'research')
+    throw new HttpError(409, 'not_a_research_run', 'an experiment starts from a stage-1 run');
+  if (parent.status !== 'completed' || !parent.engineRunId)
+    throw new HttpError(409, 'run_not_completed', 'the run has not completed');
+  return { record, engineRunId: parent.engineRunId };
+}
+
 /**
  * Stage 2 (docs/stage2-experiments.md): a new run of kind `experiment` that tests one hypothesis of the
  * completed stage-1 run `parent`. Everything is checked before the new run exists, so a refusal leaves
@@ -340,16 +350,12 @@ async function startExperiment(deps: Deps, projectId: string, who: Identity, par
   const body = await readJson(request);
   const hypothesisId = text(body.hypothesis_id, 'hypothesis_id', 80, true) as string;
   if (!HYPOTHESIS_ID.test(hypothesisId)) bad('hypothesis_id is not a hypothesis id');
-  const record = await deps.store.getRun(parent.runId);
-  if (record && record.kind !== 'research')
-    throw new HttpError(409, 'not_a_research_run', 'an experiment starts from a stage-1 run');
-  if (parent.status !== 'completed' || !parent.engineRunId)
-    throw new HttpError(409, 'run_not_completed', 'the run has not completed');
-  const hypothesis = await findHypothesis(deps, parent.engineRunId, hypothesisId);
+  const { record, engineRunId } = await experimentParent(deps, parent);
+  const hypothesis = await findHypothesis(deps, engineRunId, hypothesisId);
   const llm = await resolveLlm(deps.store, body.llm);
   const started = await launch(deps, projectId, who, '/experiments', {
     parent_run_id: parent.runId,
-    parent_engine_run_id: parent.engineRunId,
+    parent_engine_run_id: engineRunId,
     hypothesis,
     topic: record?.topic ?? '',
     ...(llm !== undefined ? { llm } : {}),
@@ -371,7 +377,204 @@ async function startExperiment(deps: Deps, projectId: string, who: Identity, par
   return json(201, { run_id: started.runId, status: started.status });
 }
 
+const EXTERNAL_BODY_LIMIT = 8 * 1024 * 1024;
+
+async function boundedUpload(request: Request): Promise<ArrayBuffer> {
+  const tooLarge = () => new HttpError(413, 'upload_too_large', 'the upload exceeds 8 MB');
+  if (Number(request.headers.get('content-length')) > EXTERNAL_BODY_LIMIT) throw tooLarge();
+  const reader = request.body?.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  if (reader) {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > EXTERNAL_BODY_LIMIT) {
+        await reader.cancel().catch(() => undefined);
+        throw tooLarge();
+      }
+      chunks.push(value);
+    }
+  }
+  const data = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    data.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return data.buffer;
+}
+
+function encodeBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunks = [];
+  for (let i = 0; i < bytes.length; i += 0x8000)
+    chunks.push(String.fromCharCode(...bytes.subarray(i, i + 0x8000)));
+  return btoa(chunks.join(''));
+}
+
+async function parseExternalUpload(request: Request) {
+  const errors: { field: string; message: string }[] = [];
+  const add = (field: string, message: string) => errors.push({ field, message });
+  const parse = (value: string, field: string): unknown => {
+    try {
+      return JSON.parse(value.replace(/^\uFEFF/, ''));
+    } catch {
+      add(field, 'must be valid JSON');
+    }
+  };
+  const decode = (buffer: ArrayBuffer, field: string) => {
+    try {
+      return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buffer);
+    } catch {
+      add(field, 'must contain UTF-8 JSON');
+    }
+  };
+  const readPart = async (part: string | File, field: string) =>
+    typeof part === 'string' ? part : decode(await part.arrayBuffer(), field);
+  const data = await boundedUpload(request);
+  const type = request.headers.get('content-type') ?? '';
+  const mime = type.split(';', 1)[0]?.trim().toLowerCase();
+  const files: Record<string, unknown> = {};
+  let upload: unknown;
+  let erpJson: string | undefined;
+  if (mime === 'application/json') {
+    const raw = decode(data, 'upload');
+    if (typeof raw === 'string') {
+      upload = parse(raw, 'upload');
+      if (isObject(upload) && upload.schema === ERP_SCHEMA) erpJson = raw;
+    }
+  } else if (mime === 'multipart/form-data') {
+    const form = await new Response(data, { headers: { 'Content-Type': type } }).formData().catch(() => null);
+    if (!form) {
+      add('upload', 'must be valid multipart form data');
+    } else {
+      const erpPart = form.get('erp');
+      const allowed = erpPart === null ? ['upload', 'values', 'figures', 'captions'] : ['erp'];
+      for (const key of new Set(form.keys())) if (!allowed.includes(key)) add(key, 'unknown part');
+      for (const key of ['erp', 'upload', 'values', 'captions'])
+        if (form.getAll(key).length > 1) add(key, 'must appear at most once');
+      if (erpPart !== null) {
+        const raw = await readPart(erpPart, 'erp');
+        if (errors.length) return json(422, { error: 'invalid_upload', errors });
+        return { erp_json: raw };
+      }
+      const part = form.get('upload');
+      if (part === null) add('upload', 'is required');
+      else {
+        const raw = await readPart(part, 'upload');
+        if (typeof raw === 'string') upload = parse(raw, 'upload');
+      }
+      const values = form.get('values');
+      if (typeof values === 'string') add('files.csv', 'must be a CSV file');
+      else if (values) {
+        try {
+          // Keep the BOM and original line endings for the engine's digest.
+          files.csv = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await values.arrayBuffer());
+        } catch {
+          add('files.csv', 'must contain UTF-8 CSV text');
+        }
+      }
+      const figures = form.getAll('figures');
+      const captionPart = form.get('captions');
+      const captionJson = captionPart === null ? '[]' : await readPart(captionPart, 'captions');
+      const captions = typeof captionJson === 'string' ? parse(captionJson, 'captions') : null;
+      if (!Array.isArray(captions) || captions.length !== figures.length)
+        add('captions', 'provide one caption per figure');
+      files.figures = await Promise.all(figures.map(async (file, i) => {
+        if (typeof file === 'string') {
+          add(`files.figures[${i}]`, 'must be a file');
+          return null;
+        }
+        return { name: file.name, content_type: file.type, base64: encodeBase64(await file.arrayBuffer()),
+          caption: Array.isArray(captions) ? captions[i] : undefined };
+      }));
+    }
+  } else {
+    throw new HttpError(415, 'unsupported_media_type', 'use application/json or multipart/form-data');
+  }
+  if (errors.length) return json(422, { error: 'invalid_upload', errors });
+  return erpJson === undefined ? { upload, files } : { erp_json: erpJson };
+}
+
+async function externalRequestId(deps: Deps, parent: RunMeta, request: Request) {
+  const key = request.headers.get('Idempotency-Key');
+  if (key === null) return deps.newId();
+  if (!key || key.length > 128) bad('Idempotency-Key must contain 1 to 128 characters');
+  const data = new TextEncoder().encode(JSON.stringify([parent.projectId, parent.runId, key]));
+  const hash = await crypto.subtle.digest('SHA-256', data);
+  return 'run-' + Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+interface ExternalRun {
+  run_id: string;
+  popper_run_id: string;
+  analysis_id: string;
+  hypothesis_id: string;
+  verdict: string;
+  topic: string;
+  events: unknown[];
+}
+
+async function startExternalResults(deps: Deps, projectId: string, who: Identity, parent: RunMeta, request: Request) {
+  const { record, engineRunId } = await experimentParent(deps, parent);
+  const parsed = await parseExternalUpload(request);
+  if (parsed instanceof Response) return parsed;
+  const upload = isObject(parsed.upload) ? parsed.upload : {};
+  const id = upload.hypothesis_id;
+  const hypothesis = typeof id === 'string' && HYPOTHESIS_ID.test(id) && !('hypothesis' in upload)
+    ? await findHypothesis(deps, engineRunId, id) : null;
+  const offset = await deps.store.externalHypothesisOffset(projectId, parent.runId);
+  const requestId = await externalRequestId(deps, parent, request);
+  const response = await deps.engine('/external-results', {
+    method: 'POST', headers: {
+      'Content-Type': 'application/json', 'X-Service-Key': deps.engineKey,
+      'X-External-Hypothesis-Offset': String(offset),
+    },
+    body: JSON.stringify({
+      platform_run_id: requestId, callback_url: `${deps.internalBase}/runs/${requestId}`,
+      parent_run_id: parent.runId, parent_engine_run_id: engineRunId, hypothesis,
+      inline_events: true, ...parsed,
+    }),
+  });
+  if (!response.ok) return [409, 422].includes(response.status) ? response : relay(response);
+  const batch = await response.json() as { erp_id: string; runs: ExternalRun[] };
+  for (const run of batch.runs) {
+    const stub = deps.run(run.run_id);
+    const init = await stub('/init', {
+      method: 'POST', body: JSON.stringify({ runId: run.run_id, projectId, createdBy: who.email }),
+    });
+    if (!init.ok)
+      throw new HttpError(503, 'external_result_unavailable', 'the external run could not be registered');
+    await deps.store.insertRun({
+      runId: run.run_id, projectId, kind: 'external', parentRunId: parent.runId,
+      hypothesisId: run.hypothesis_id, topic: run.topic.slice(0, 500),
+      reviewMode: record?.review_mode ?? 'light', domains: record?.domains ?? [],
+      status: 'completed', createdBy: who.email,
+    });
+    const events = await stub('/events', { method: 'POST', body: JSON.stringify({ events: run.events }) });
+    const meta = await stub('/meta', {
+      method: 'PATCH', body: JSON.stringify({ engineRunId: run.popper_run_id, status: 'completed' }),
+    });
+    if (!events.ok || !meta.ok)
+      throw new HttpError(503, 'external_result_unavailable', 'the external run events could not be registered');
+  }
+  return json(response.status, {
+    erp_id: batch.erp_id,
+    runs: batch.runs.map(({ run_id, analysis_id, hypothesis_id, verdict }) => ({
+      run_id, analysis_id, hypothesis_id, verdict,
+    })),
+  });
+}
+
 async function runState(deps: Deps, meta: RunMeta & { lastSeq: number }) {
+  const external = await deps.store.getRun(meta.runId).catch(() => null);
+  if (external?.kind === 'external') {
+    // The D1 row is committed after mirroring. The Durable Object finishes when it receives
+    // the completion events, keeping event streams open until those events can be delivered.
+    return json(200, { ...external, last_seq: meta.lastSeq });
+  }
   let status: string = meta.status;
   let message = meta.message;
   let cost: string | null = null;
@@ -427,13 +630,25 @@ async function control(deps: Deps, meta: RunMeta, action: string, request: Reque
   );
 }
 
+function figureType(path: string): string | undefined {
+  if (!path.startsWith('stage-12/figures/')) return undefined;
+  if (path.endsWith('.png')) return 'image/png';
+  if (path.endsWith('.svg')) return 'image/svg+xml';
+  return undefined;
+}
+
 async function artifact(deps: Deps, meta: RunMeta, path: string) {
   if (!meta.engineRunId || !ARTIFACT_PATH.test(path)) throw new HttpError(404, 'not_found');
   const object = await deps.bucket.get(`i2h/runs/${meta.engineRunId}/${path}`);
   if (!object) throw new HttpError(404, 'not_found');
   const type = path.endsWith('.json') ? 'application/json' : path.endsWith('.md') ? 'text/markdown' : 'text/plain';
+  const image = figureType(path);
   return new Response(await object.arrayBuffer(), {
-    headers: { 'Content-Type': `${type}; charset=utf-8`, 'Cache-Control': 'no-store' },
+    headers: {
+      'Content-Type': image ?? `${type}; charset=utf-8`, 'Cache-Control': 'no-store',
+      ...(image ? { 'X-Content-Type-Options': 'nosniff' } : {}),
+      ...(image === 'image/svg+xml' ? { 'Content-Security-Policy': "sandbox; default-src 'none'" } : {}),
+    },
   });
 }
 
@@ -802,6 +1017,13 @@ async function publicRoute(deps: Deps, request: Request, parts: string[]): Promi
   if (action === 'artifacts' && request.method === 'GET') return artifact(deps, meta, rest.join('/'));
   if (action === 'experiments' && request.method === 'POST' && !rest.length)
     return startExperiment(deps, projectId, who, meta, request);
+  if (action === 'external-results' && !rest.length) {
+    if (request.method === 'POST') return startExternalResults(deps, projectId, who, meta, request);
+    if (request.method === 'GET') {
+      const limit = Number(new URL(request.url).searchParams.get('limit') ?? 100) || 100;
+      return json(200, { runs: await deps.store.listRuns(projectId, limit, { kind: 'external', parent: runId }) });
+    }
+  }
   if (action === 'narration' && deps.narration)
     return narrationRoute(
       { ...deps.narration, bucket: deps.bucket, sharedLlm: () => sharedLlmSettings(deps.store) },
@@ -848,7 +1070,10 @@ async function mirror(deps: Deps, request: Request, engineRunId: string, path: s
       b.toString(16).padStart(2, '0'),
     ).join('');
     if (digest !== sha256) throw new HttpError(422, 'digest_mismatch');
-    await deps.bucket.put(prefix + path, data, { customMetadata: { sha256 } });
+    const type = figureType(path);
+    await deps.bucket.put(prefix + path, data, {
+      customMetadata: { sha256 }, ...(type ? { httpMetadata: { contentType: type } } : {}),
+    });
     return json(201, { ok: true });
   }
   throw new HttpError(405, 'method_not_allowed');

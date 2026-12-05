@@ -64,11 +64,26 @@ def paper_model(doi: str | None, sections: list[tuple[str, str, str]]) -> dict[s
                 for i, r, t in sections
             ],
             "blocks": [
-                {"id": f"b{i}", "sectionId": i, "kind": "body", "page": 1,
-                 "text": f"{t} text  of the paper.", "textHash": "h"}
+                {
+                    "id": f"b{i}",
+                    "sectionId": i,
+                    "kind": "body",
+                    "page": 1,
+                    "text": f"{t} text  of the paper.",
+                    "textHash": "h",
+                }
                 for i, _, t in sections
-            ] + [{"id": "r1", "sectionId": "s9", "kind": "reference", "page": 3,
-                  "text": "A reference.", "textHash": "h"}],  # fmt: skip
+            ]
+            + [
+                {
+                    "id": "r1",
+                    "sectionId": "s9",
+                    "kind": "reference",
+                    "page": 3,
+                    "text": "A reference.",
+                    "textHash": "h",
+                }
+            ],  # fmt: skip
             "references": [],
         },
     }
@@ -171,11 +186,24 @@ async def test_large_corpus_is_bounded_and_says_so() -> None:
 
 def test_paper_model_parsing() -> None:
     text = parse_paper_model(
-        paper_model(None, [("s0", "abstract", "Abstract"), ("s1", "methods", "Methods"),
-                           ("s9", "references", "References")])
+        paper_model(None, [
+            ("s0", "abstract", "Abstract"),
+            ("s1", "methods", "Procedure"),
+            ("s2", "results", "Evaluation"),
+            ("s3", "related-work", "Prior Studies"),
+            ("s4", "unknown", "4.1 Limitations and Future Work"),
+            ("s5", "unknown", "Acknowledgements"),
+            ("s9", "references", "References"),
+        ])
     )  # fmt: skip
     assert text.abstract == "Abstract text of the paper."
-    assert [s.heading for s in text.sections] == ["Methods"]
+    assert [(s.heading, s.role) for s in text.sections] == [
+        ("Procedure", "method"),
+        ("Evaluation", "results"),
+        ("Prior Studies", "background"),
+        ("4.1 Limitations and Future Work", "limitations"),
+        ("Acknowledgements", ""),
+    ]
     with pytest.raises(ValueError):
         parse_paper_model({**paper_model(None, []), "schemaVersion": 2})
     assert published_model_id(f"sha256:{SHA_A.upper()}") == f"sha256-{SHA_A}"

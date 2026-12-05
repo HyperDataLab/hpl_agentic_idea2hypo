@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import dropout from '../../examples/external-results/erp-dropout.json';
 import { handle, type Bucket, type Deps, type Fetch } from './app';
 import { NotAllowedError } from './auth';
 import { doiKey } from './doiKey';
@@ -23,7 +24,7 @@ function fakeRuns() {
     const log = logs.get(runId);
     const json = (status: number, value: unknown) => Response.json(value, { status });
     if (method === 'POST' && url.pathname === '/init') {
-      const created = new RunLog(new MemoryLogStore());
+      const created = log ?? new RunLog(new MemoryLogStore());
       logs.set(runId, created);
       return json(200, created.init(body.runId, body.projectId, body.createdBy));
     }
@@ -484,6 +485,222 @@ describe('experiments (stage 2)', () => {
     await bucket.put('i2h/runs/i2h-engine-1/stage-11/attempt-1/outcome.json', '{}');
     expect((await call('/v1/projects/proj-1/runs/run-1/artifacts/stage-11/attempt-1/outcome.json', { token: GOOD })).status).toBe(200);
     expect((await call('/v1/projects/proj-1/runs/run-1/artifacts/stage-13/x.json', { token: GOOD })).status).toBe(404);
+  });
+
+  const externalPath = '/v1/projects/proj-1/runs/run-1/external-results';
+  const upload = {
+    kind: 'external_results', schema_version: 1, hypothesis_id: 'H1',
+    metric: 'seconds to reach the target', unit: 's', arms: { baseline: 'Base', treatment: 'New' },
+    design: 'paired', method_description: 'Measure time using the same seed in both arms.',
+    data_origin: 'real', dataset_description: 'Observed workload over multiple sessions.',
+    values: { baseline: [4, 5, 6, 7, 8], treatment: [2, 3, 4, 5, 6] },
+  };
+  const postExternal = (body: unknown = upload, path = externalPath) =>
+    call(path, {
+      method: 'POST', token: GOOD, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+
+  function engineExternal(verdict: string) {
+    const engine = deps.engine;
+    const uploads = new Map<string, unknown>();
+    deps.engine = async (path, init) => {
+      if (path !== '/external-results') return engine(path, init);
+      engineCalls.push({ path, init });
+      const { platform_run_id, hypothesis, erp_json } = JSON.parse(String(init?.body));
+      const offset = Number(new Headers(init?.headers).get('X-External-Hypothesis-Offset'));
+      const events = [
+        { source_seq: 1, type: 'run.started', payload: {} },
+        { source_seq: 2, type: 'result.recorded', payload: {} },
+        { source_seq: 3, type: 'verdict.written', payload: {} },
+        { source_seq: 4, type: 'run.status', payload: { status: 'completed' } },
+        { source_seq: 5, type: 'run.completed', payload: {} },
+      ];
+      const erp = erp_json === undefined ? null : JSON.parse(erp_json.replace(/^\uFEFF/, ''));
+      const key = erp ? `${erp.erp_id}:${erp.version}` : platform_run_id;
+      if (uploads.has(key)) return Response.json(uploads.get(key), { status: 200 });
+      const entry = (run_id: string, analysis_id: string, hypothesis_id: string, label: string) => ({
+        run_id, popper_run_id: `external-${run_id}`, analysis_id, hypothesis_id, verdict: label,
+        topic: hypothesis?.statement ?? 'Uploaded experiment', events,
+      });
+      const rows = erp ? [
+        entry('erp-run-1', 'A1', 'E1', 'supported'),
+        entry('erp-run-2', 'A2', 'E2', 'inconclusive'),
+        entry('erp-run-3', 'A3', 'E3', 'inconclusive'),
+      ] : [entry(platform_run_id, 'A1', hypothesis?.id ?? `E${offset + 1}`, verdict)];
+      const batch = { erp_id: erp?.erp_id ?? `erp-${platform_run_id}`, runs: rows };
+      uploads.set(key, batch);
+      return Response.json(batch, { status: 201 });
+    };
+  }
+
+  it('records and lists external JSON runs, forwarding the parent hypothesis', async () => {
+    await completedParent();
+    engineExternal('supported');
+    const response = await postExternal();
+    expect(response.status).toBe(201);
+    expect(await response.json()).toEqual({ erp_id: 'erp-run-2', runs: [
+      { run_id: 'run-2', analysis_id: 'A1', hypothesis_id: 'H1', verdict: 'supported' },
+    ] });
+    const sent = engineCalls.at(-1);
+    expect(sent?.path).toBe('/external-results');
+    expect(new Headers(sent?.init?.headers).get('X-Service-Key')).toBe(KEY);
+    expect(JSON.parse(String(sent?.init?.body))).toEqual({
+      platform_run_id: 'run-2', callback_url: 'https://i2h.test/internal/runs/run-2',
+      parent_run_id: 'run-1', parent_engine_run_id: 'i2h-engine-1',
+      hypothesis: HYPOTHESES.hypotheses[0], upload, files: {}, inline_events: true,
+    });
+    const row = await deps.store.getRun('run-2');
+    expect(row).toMatchObject({ kind: 'external', parent_run_id: 'run-1', hypothesis_id: 'H1',
+      status: 'completed', project_id: 'proj-1' });
+    expect(await (await call(externalPath, { token: GOOD })).json()).toEqual({ runs: [row] });
+    expect(await (await call('/v1/projects/proj-1/runs?kind=external&parent=run-1', { token: GOOD })).json())
+      .toEqual({ runs: [row] });
+    expect(runs.logs.get('run-2')?.meta()).toMatchObject({ engineRunId: 'external-run-2' });
+    const state = await call('/v1/projects/proj-1/runs/run-2', { token: GOOD });
+    expect(await state.json()).toMatchObject({ kind: 'external', status: 'completed' });
+    const events = await internal('/internal/runs/run-2/events', {
+      method: 'POST', body: JSON.stringify({ events: [
+        { source_seq: 1, type: 'run.started', payload: {} },
+        { source_seq: 2, type: 'result.recorded', payload: {} },
+        { source_seq: 3, type: 'verdict.written', payload: {} },
+        { source_seq: 4, type: 'run.status', payload: { status: 'completed' } },
+        { source_seq: 5, type: 'run.completed', payload: {} },
+      ] }),
+    });
+    expect(events.ok).toBe(true);
+    expect(runs.logs.get('run-2')?.meta()?.status).toBe('completed');
+  });
+
+  it('forwards multipart CSV, figures and a free-text hypothesis, then serves binary artifacts', async () => {
+    await completedParent();
+    engineExternal('consistent_in_simulation');
+    const { values: _, hypothesis_id: _id, ...header } = upload;
+    const hypothesis = { statement: 'An uploaded experiment predicts less time.',
+      prediction: '< 0', falsification_text: 'An interval entirely above zero.' };
+    const form = new FormData();
+    form.set('upload', JSON.stringify({ ...header, hypothesis, data_origin: 'synthetic' }));
+    const csv = '\ufeffbaseline,treatment\r\n5,4\r\n6,4\r\n';
+    form.set('values', new Blob([csv], { type: 'text/csv' }), 'values.csv');
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg"/>';
+    form.append('figures', new Blob([svg], { type: 'image/svg+xml' }), 'figure.svg');
+    form.set('captions', JSON.stringify(['Measured outcomes']));
+    const response = await call(externalPath, { method: 'POST', token: GOOD, body: form });
+    expect(response.status).toBe(201);
+    expect(await response.json()).toMatchObject({ runs: [{ verdict: 'consistent_in_simulation' }] });
+    expect(JSON.parse(String(engineCalls.at(-1)?.init?.body))).toMatchObject({
+      hypothesis: null, upload: { hypothesis }, files: {
+        csv, figures: [{ name: 'figure.svg', content_type: 'image/svg+xml',
+          base64: btoa(svg), caption: 'Measured outcomes' }],
+      },
+    });
+    expect(await deps.store.getRun('run-2')).toMatchObject({ kind: 'external', hypothesis_id: 'E1' });
+    const again = await call(externalPath, { method: 'POST', token: GOOD, body: form });
+    expect(again.status).toBe(201);
+    expect(new Headers(engineCalls.at(-1)?.init?.headers).get('X-External-Hypothesis-Offset')).toBe('1');
+    expect(await deps.store.getRun('run-3')).toMatchObject({ hypothesis_id: 'E2' });
+    const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 255]);
+    await bucket.put('i2h/runs/external-run-2/stage-12/figures/U1.png', png.buffer);
+    await bucket.put('i2h/runs/external-run-2/stage-12/figures/U2.svg', svg);
+    const imagePath = '/v1/projects/proj-1/runs/run-2/artifacts/stage-12/figures';
+    const pngResponse = await call(`${imagePath}/U1.png`, { token: GOOD });
+    expect(pngResponse.headers.get('Content-Type')).toBe('image/png');
+    expect(new Uint8Array(await pngResponse.arrayBuffer())).toEqual(png);
+    const svgResponse = await call(`${imagePath}/U2.svg`, { token: GOOD });
+    expect(svgResponse.headers.get('Content-Type')).toBe('image/svg+xml');
+    expect(await svgResponse.text()).toBe(svg);
+  });
+
+  it('records ERP runs from JSON and reuses them when the same version is sent as multipart', async () => {
+    await completedParent();
+    engineExternal('supported');
+    const response = await postExternal(dropout);
+    expect(response.status).toBe(201);
+    const batch = await response.json();
+    expect(batch).toEqual({ erp_id: dropout.erp_id, runs: [
+      { run_id: 'erp-run-1', analysis_id: 'A1', hypothesis_id: 'E1', verdict: 'supported' },
+      { run_id: 'erp-run-2', analysis_id: 'A2', hypothesis_id: 'E2', verdict: 'inconclusive' },
+      { run_id: 'erp-run-3', analysis_id: 'A3', hypothesis_id: 'E3', verdict: 'inconclusive' },
+    ] });
+    expect(JSON.parse(String(engineCalls.at(-1)?.init?.body))).toMatchObject({
+      erp_json: JSON.stringify(dropout), hypothesis: null, inline_events: true,
+    });
+    const raw = `\ufeff${JSON.stringify(dropout, null, 2)}\r\n`;
+    const form = new FormData();
+    form.set('erp', new Blob([raw], { type: 'application/json' }), 'erp.json');
+    const retry = await call(externalPath, { method: 'POST', token: GOOD, body: form });
+    expect(retry.status).toBe(200);
+    expect(await retry.json()).toEqual(batch);
+    expect(JSON.parse(String(engineCalls.at(-1)?.init?.body)).erp_json).toBe(raw);
+    const rows = await deps.store.listRuns('proj-1', 10, { kind: 'external', parent: 'run-1' });
+    expect(rows).toHaveLength(3);
+    for (const row of rows) {
+      expect(row.status).toBe('completed');
+      expect(runs.logs.get(row.run_id)?.lastSeq()).toBe(5);
+    }
+  });
+
+  it('forwards a stable request id when a simple upload sets Idempotency-Key', async () => {
+    await completedParent();
+    engineExternal('supported');
+    const send = () => call(externalPath, {
+      method: 'POST', token: GOOD, headers: { 'Content-Type': 'application/json', 'Idempotency-Key': 'upload-1' },
+      body: JSON.stringify(upload),
+    });
+    const created = await send();
+    const retry = await send();
+    expect(created.status).toBe(201);
+    expect(retry.status).toBe(200);
+    expect(await retry.json()).toEqual(await created.json());
+    expect(await deps.store.listRuns('proj-1', 10, { kind: 'external' })).toHaveLength(1);
+  });
+
+  it('passes through all 422 field errors and keeps invalid uploads out of D1', async () => {
+    await completedParent();
+    const body = { error: 'invalid_upload', errors: [
+      { field: 'unit', message: 'required' }, { field: 'values.treatment[3]', message: 'finite number' },
+    ] };
+    deps.engine = async () => Response.json(body, { status: 422 });
+    const response = await postExternal({ ...upload, unit: '' });
+    expect(response.status).toBe(422);
+    expect(await response.json()).toEqual(body);
+    expect(await deps.store.getRun('run-2')).toBeNull();
+  });
+
+  it('passes through an ERP version conflict without registering new runs', async () => {
+    await completedParent();
+    const body = { error: 'erp_version_conflict' };
+    deps.engine = async () => Response.json(body, { status: 409 });
+    const response = await postExternal(dropout);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual(body);
+    expect(await deps.store.listRuns('proj-1', 10, { kind: 'external', parent: 'run-1' })).toHaveLength(0);
+  });
+
+  it('rejects unsuitable parents and unknown hypotheses before contacting the engine', async () => {
+    await start();
+    const unfinished = await postExternal();
+    expect(unfinished.status).toBe(409);
+    expect(await unfinished.json()).toMatchObject({ error: 'run_not_completed' });
+    await internal('/internal/runs/run-1/events', {
+      method: 'POST',
+      body: JSON.stringify({ events: [{ source_seq: 1, type: 'run.completed', payload: {} }] }),
+    });
+    const unknown = await postExternal({ ...upload, hypothesis_id: 'H9' });
+    expect(unknown.status).toBe(404);
+    expect(await unknown.json()).toMatchObject({ error: 'hypothesis_not_found' });
+    db.raw.prepare("UPDATE runs SET kind = 'experiment' WHERE id = 'run-1'").run();
+    const nonResearch = await postExternal();
+    expect(nonResearch.status).toBe(409);
+    expect(await nonResearch.json()).toMatchObject({ error: 'not_a_research_run' });
+    expect(engineCalls.filter(c => c.path === '/external-results')).toHaveLength(0);
+  });
+
+  it('enforces the 8 MiB request limit without relying on Content-Length', async () => {
+    await completedParent();
+    const response = await postExternal({ ...upload, oversized: 'x'.repeat(8 * 1024 * 1024) });
+    expect(response.status).toBe(413);
+    expect(engineCalls.filter(c => c.path === '/external-results')).toHaveLength(0);
   });
 });
 

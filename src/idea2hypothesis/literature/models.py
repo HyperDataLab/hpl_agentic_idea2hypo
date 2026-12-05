@@ -259,6 +259,8 @@ class SearchReport:
     duplicates_removed: int = 0
     per_source: dict[str, SourceStats] = field(default_factory=dict)
     per_query: dict[str, dict[str, int]] = field(default_factory=dict)
+    #: query -> provider -> why that provider failed for it (see :func:`failure_of`).
+    query_errors: dict[str, dict[str, dict[str, Any]]] = field(default_factory=dict)
     dropped_without_title: int = 0
 
     @property

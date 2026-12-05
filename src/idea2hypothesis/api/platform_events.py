@@ -21,6 +21,7 @@ import json
 import logging
 import os
 import re
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -674,20 +675,16 @@ def _content_stage4(art: ArtifactStore) -> StepEvents:
     queries = {q["text"]: q["id"] for q in art.read_json(3, "queries.json")["queries"]}
     sources = [s["id"] for s in art.read_json(3, "sources.json")["sources"]]
     events: list[tuple[str, dict[str, Any]]] = []
+    query_errors: dict[str, dict[str, Any]] = meta.get("query_errors") or {}
     for text, per_source in meta.get("per_query", {}).items():
         if text not in queries:
             continue  # expansion queries have no id in the plan
         for source, hits in per_source.items():
             if source in sources:
-                events.append(
-                    ("literature.request", {"query_id": queries[text], "source_id": source})
-                )
-                events.append(
-                    (
-                        "literature.batch",
-                        {"query_id": queries[text], "source_id": source, "hits": hits},
-                    )
-                )
+                cell = {"query_id": queries[text], "source_id": source}
+                events.append(("literature.request", cell))
+                failure = (query_errors.get(text) or {}).get(source)
+                events.append(("literature.batch", _batch(cell, hits, failure)))
     candidates = art.read_jsonl(4, "candidates.jsonl")
     merges = _merges(art, candidates)
     events += [("literature.merged", m) for m in merges]
@@ -812,6 +809,7 @@ def _card_extracted(
         "cite_key": card.get("cite_key"),
         "title": card.get("title"),
         "evidence_scope": card.get("evidence_scope"),
+        "fulltext_source": card.get("fulltext_source"),
         "unknown_fields": [k for k in _CARD_FIELDS if card.get(k) is None],
     }
     payload.update({k: card.get(k) or "" for k in _CARD_FIELDS})
@@ -1789,6 +1787,7 @@ def _progress_query(p: _Progress, data: dict[str, Any]) -> list[Envelope]:
     queries = {q["text"]: q["id"] for q in p.art.read_json(3, "queries.json")["queries"]}
     sources = {s["id"] for s in p.art.read_json(3, "sources.json")["sources"]}
     hits: dict[str, int] = data.get("hits") or {}
+    failed: dict[str, dict[str, Any]] = data.get("failed") or {}
     out: list[Envelope] = []
     query_id = queries.get(data["text"])
     if query_id:  # expansion queries have no id in the plan, so no cell
@@ -1796,15 +1795,66 @@ def _progress_query(p: _Progress, data: dict[str, Any]) -> list[Envelope]:
             if source in sources:
                 cell = {"query_id": query_id, "source_id": source}
                 out.append(p.env("literature.request", cell))
-                out.append(p.env("literature.batch", {**cell, "hits": count}))
+                out.append(p.env("literature.batch", _batch(cell, count, failed.get(source))))
     found = sum(int(v) for v in hits.values())
     out.append(
         p.say(
             f"Query {data['index']} of {data['total']}: “{_short(data['text'], 60)}”, "
-            f"{_plural(found, 'hit')} ({data['raw']} so far)."
+            f"{_plural(found, 'hit')} ({data['raw']} so far).{_failed_sources(p.art, failed)}"
         )
     )
     return out
+
+
+def _batch(cell: dict[str, Any], hits: int, failure: dict[str, Any] | None) -> dict[str, Any]:
+    """A ``literature.batch`` payload; ``error`` says why a source gave nothing (never a key).
+
+    ``error.reason`` is ``quota_exhausted`` (``until`` is then an ISO time), ``rate_limited`` or
+    ``error``; ``keyless`` is true when the source has no account with an API key.
+    """
+    payload: dict[str, Any] = {**cell, "hits": hits}
+    if failure:
+        error: dict[str, Any] = {"reason": str(failure.get("reason") or "error")}
+        if failure.get("until"):
+            error["until"] = _iso(float(failure["until"]))
+        if failure.get("keyless"):
+            error["keyless"] = True
+        if failure.get("cached"):
+            error["cached"] = int(failure["cached"])
+        payload["error"] = error
+    return payload
+
+
+def _iso(unix: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(unix))
+
+
+_FAILURE_TEXT = {
+    "quota_exhausted": "daily quota used up",
+    "rate_limited": "rate limited",
+    "error": "request failed",
+}
+
+
+def _failed_sources(art: ArtifactStore, failed: dict[str, dict[str, Any]]) -> str:
+    """The failed sources of one query, appended to its narration line.
+
+    For example " OpenAlex: daily quota used up until 00:00 UTC, no API key."
+    """
+    if not failed:
+        return ""
+    names = {}
+    if art.exists(3, "sources.json"):
+        names = {s["id"]: str(s["name"]) for s in art.read_json(3, "sources.json")["sources"]}
+    parts = []
+    for source, failure in failed.items():
+        text = _FAILURE_TEXT.get(str(failure.get("reason")), "request failed")
+        if failure.get("until"):
+            text += " until " + time.strftime("%H:%M UTC", time.gmtime(float(failure["until"])))
+        if failure.get("keyless"):
+            text += ", no API key"
+        parts.append(f"{names.get(source, source)}: {text}")
+    return " " + "; ".join(parts) + "."
 
 
 def _progress_screen_plan(p: _Progress, data: dict[str, Any]) -> list[Envelope]:

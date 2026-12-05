@@ -385,7 +385,9 @@ def check_synthesis(
             if f.require(_str_list(ids), f"gaps[{i}] must be connected to evidence cards"):
                 f.require(set(ids) <= known_cards, f"gaps[{i}] references unknown cards")
     if source_text:
-        text = json.dumps(synthesis, ensure_ascii=False)
+        # Evidence counts are computed by the stage outside the model's synthesis.
+        claims = {key: value for key, value in synthesis.items() if key != "evidence"}
+        text = json.dumps(claims, ensure_ascii=False)
         for number in unsupported_numbers(text, source_text)[:5]:
             f.warn(f"synthesis mentions {number!r} which does not appear in any card")
     return f

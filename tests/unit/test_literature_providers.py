@@ -434,3 +434,73 @@ def test_crossref_work_is_parsed() -> None:
     assert paper.title == "Staleness-aware federated learning"
     assert paper.doi == "10.1000/xyz" and paper.year == 2023 and paper.citation_count == 7
     assert paper.abstract == "Short & sweet." and paper.authors[0].name == "Ada Lovelace"
+
+
+async def test_an_account_with_a_rejected_key_is_skipped_for_the_next_one() -> None:
+    from idea2hypothesis.literature.credentials import set_account_source
+
+    set_account_source(_Accounts({"openalex": [("app:a", "bad", ""), ("app:b", "good", "")]}))
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        key = request.url.params.get("api_key", "")
+        seen.append(key)
+        return httpx.Response(401) if key == "bad" else httpx.Response(200, json=OPENALEX_PAYLOAD)
+
+    provider = OpenAlexProvider(client_for(handler), sleep=no_sleep, min_interval=0)
+    assert await provider.search("q", limit=5)
+    assert seen == ["bad", "good"]
+
+
+async def test_every_key_rejected_is_a_plain_error_not_a_rate_limit() -> None:
+    from idea2hypothesis.literature.credentials import set_account_source
+    from idea2hypothesis.literature.providers.http import RateLimited
+
+    set_account_source(_Accounts({"openalex": [("app:a", "k1", ""), ("app:b", "k2", "")]}))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403)
+
+    provider = OpenAlexProvider(client_for(handler), sleep=no_sleep, min_interval=0)
+    with pytest.raises(ProviderError, match="no account worked") as caught:
+        await provider.search("q", limit=5)
+    assert not isinstance(caught.value, RateLimited)
+    assert "k1" not in str(caught.value)
+
+
+async def test_a_failed_source_is_reported_per_query_with_its_reason() -> None:
+    from idea2hypothesis.literature.providers.http import QuotaExhausted
+
+    class Blocked:
+        name = "openalex"
+
+        async def search(self, query: str, *, limit: int, year_min: int = 0) -> list[Paper]:
+            raise QuotaExhausted(
+                "openalex:public: rate limit quota exhausted", retry_after=60.0, until=1.8e9
+            )
+
+    class Fine:
+        name = "arxiv"
+
+        async def search(self, query: str, *, limit: int, year_min: int = 0) -> list[Paper]:
+            return []
+
+    report = await MultiSourceSearch([Blocked(), Fine()], inter_query_delay=0).search(
+        ["q"], limit=5
+    )
+    assert report.query_errors == {
+        "q": {"openalex": {"reason": "quota_exhausted", "until": 1.8e9, "keyless": True}}
+    }
+
+
+def test_a_batch_carries_why_its_source_gave_nothing() -> None:
+    from idea2hypothesis.api.platform_events import _batch
+
+    cell = {"query_id": "q1", "source_id": "openalex"}
+    assert _batch(cell, 3, None) == {**cell, "hits": 3}
+    failure = {"reason": "quota_exhausted", "until": 1796515200.0, "keyless": True}
+    assert _batch(cell, 0, failure)["error"] == {
+        "reason": "quota_exhausted",
+        "until": "2026-12-06T00:00:00Z",
+        "keyless": True,
+    }

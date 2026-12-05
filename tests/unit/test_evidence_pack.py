@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from idea2hypothesis.experiment import analysis, design
+from idea2hypothesis.experiment import analysis, design, evidence
 from idea2hypothesis.experiment.evidence import build_evidence_pack, read_params
 from idea2hypothesis.experiment.harness import check_code
 from idea2hypothesis.experiment.runner import ExperimentRunner, create_record, verdict_sentence
@@ -269,3 +269,25 @@ async def test_runner_writes_the_pack_into_the_stage_manifest(tmp_path: Path) ->
         f["path"] for f in manifest["files"]
     }
     assert art.verify_manifest(12, run_id="exp9")
+
+
+def test_degenerate_run_is_inconclusive_with_a_limitation() -> None:
+    _, result, pack = _pack(_output([0.0] * 8, [0.0] * 8))
+    assert result["verdict"] == "inconclusive" and pack["results"]["verdict"] == "inconclusive"
+    assert pack["results"]["verdict_rule"].startswith("degenerate experiment")
+    assert "L7.degenerate" in [x["id"] for x in pack["limitations_seed"]]
+
+
+def test_few_seeds_limitation_says_only_when_seeds_were_lost() -> None:
+    all_paired = {
+        "n_paired": 16,
+        "n_seeds": 16,
+        "estimate": None,
+        "attempts": 1,
+        "deterministic": True,
+    }
+    lost = {**all_paired, "n_paired": 12}
+    text = {x["id"]: x["text"] for x in evidence._limitations(all_paired, "declared")}
+    assert text["L2.few_seeds"] == "The experiment used 16 paired seeds."
+    text = {x["id"]: x["text"] for x in evidence._limitations(lost, "declared")}
+    assert text["L2.few_seeds"] == "Only 12 of the 16 planned seeds yielded paired values."

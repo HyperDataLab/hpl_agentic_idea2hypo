@@ -88,6 +88,7 @@ async def run(ctx: StageContext) -> list[str]:
     papers: list[Paper] = []
     per_source: dict[str, SourceStats] = {}
     per_query: dict[str, dict[str, int]] = {}
+    query_errors: dict[str, dict[str, dict[str, Any]]] = {}
     query_hits: dict[str, int] = {}  # planned queries per normalised title (snowball seeds)
     await ctx.progress("queries", planned=len(planned), expanded=len(extra))
     for index, query in enumerate(all_queries):
@@ -103,6 +104,9 @@ async def run(ctx: StageContext) -> list[str]:
                 query_hits[title] = query_hits.get(title, 0) + 1
         _merge_stats(per_source, report)
         per_query.update(report.per_query)
+        failed = dict(report.query_errors.get(query, {}))
+        if failed:
+            query_errors[query] = failed
         await ctx.progress(
             "query",
             text=query,
@@ -110,6 +114,7 @@ async def run(ctx: StageContext) -> list[str]:
             total=len(all_queries),
             hits=dict(report.per_query.get(query, {})),
             raw=raw,
+            **({"failed": failed} if failed else {}),
         )
 
     seed: CorpusSeed | None = None
@@ -162,6 +167,7 @@ async def run(ctx: StageContext) -> list[str]:
         "dropped_without_title": dropped,
         "per_source": {name: stats.to_dict() for name, stats in per_source.items()},
         "per_query": per_query,
+        "query_errors": query_errors,
         "errors": errors,
         "ts": utc_now(),
     }

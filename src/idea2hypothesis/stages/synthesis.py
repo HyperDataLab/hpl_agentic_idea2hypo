@@ -12,6 +12,7 @@ from idea2hypothesis.pipeline.contracts import (
 )
 from idea2hypothesis.pipeline.models import StageContext
 from idea2hypothesis.stages.base import compact_json, request_json
+from idea2hypothesis.stages.knowledge_extract import FULLTEXT_SCOPE
 from idea2hypothesis.storage.runs import utc_now
 
 STAGE = 7
@@ -31,6 +32,8 @@ def card_view(card: dict[str, Any]) -> dict[str, Any]:
     view: dict[str, Any] = {
         "card_id": card["card_id"], "title": card["title"], "year": card.get("year"),
     }  # fmt: skip
+    if card.get("evidence_scope"):
+        view["scope"] = card["evidence_scope"]
     for key in CARD_FIELDS:
         value = card.get(key)
         if value:
@@ -38,8 +41,26 @@ def card_view(card: dict[str, Any]) -> dict[str, Any]:
     return view
 
 
+def evidence_summary(cards: list[dict[str, Any]]) -> dict[str, int]:
+    """Count cards by reading scope, including legacy cards as abstract-only."""
+    full_text = sum(c.get("evidence_scope") == FULLTEXT_SCOPE for c in cards)
+    return {
+        "full_text_cards": full_text,
+        "abstract_cards": len(cards) - full_text,
+        "cards": len(cards),
+    }
+
+
 def render_synthesis_markdown(synthesis: dict[str, Any]) -> str:
-    lines = ["# Synthesis", "", str(synthesis.get("overview") or ""), "", "## Clusters", ""]
+    lines = ["# Synthesis", ""]
+    if "evidence" in synthesis:
+        evidence = synthesis["evidence"]
+        lines += [
+            f"Evidence: {evidence['full_text_cards']} of {evidence['cards']} cards read in full "
+            f"text; {evidence['abstract_cards']} from abstracts only.",
+            "",
+        ]
+    lines += [str(synthesis.get("overview") or ""), "", "## Clusters", ""]
     for c in synthesis["clusters"]:
         lines.append(f"### {c['id']}: {c['title']}")
         lines += [str(c.get("claim") or ""), f"Cards: {', '.join(c['card_ids'])}", ""]
@@ -95,7 +116,13 @@ async def run(ctx: StageContext) -> list[str]:
         label="synthesis",
         validate=lambda d: check_synthesis(d, known_sq, included, source_text, every_card=True),
     )
-    synthesis = {"schema_version": 1, "topic": ctx.topic, **data, "generated_at": utc_now()}
+    synthesis = {
+        "schema_version": 1,
+        "topic": ctx.topic,
+        **data,
+        "evidence": evidence_summary(kept_cards),
+        "generated_at": utc_now(),
+    }
     ctx.artifacts.write_json(STAGE, "synthesis.json", synthesis)
     ctx.artifacts.write_text(STAGE, "synthesis.md", render_synthesis_markdown(synthesis))
     return [*dict.fromkeys(warnings), *soft]
