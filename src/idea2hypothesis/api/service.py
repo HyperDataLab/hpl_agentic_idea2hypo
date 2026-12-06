@@ -43,6 +43,7 @@ from idea2hypothesis.experiment.sandbox import SandboxPort, build_sandbox
 from idea2hypothesis.literature.corpus import GatewayCorpora
 from idea2hypothesis.literature.credentials import WorkerAccounts, set_account_source
 from idea2hypothesis.literature.fulltext import GatewayFulltext
+from idea2hypothesis.literature.fulltext_requests import GatewayFulltextRequests
 from idea2hypothesis.literature.lab import LabGateway
 from idea2hypothesis.literature.search import build_literature, build_openalex
 from idea2hypothesis.llm.factory import build_llm
@@ -277,6 +278,9 @@ class RunService:
             literature=literature,
             corpus=corpus,
             fulltext=GatewayFulltext(gateway) if fulltext else services.fulltext,
+            fulltext_requests=(
+                GatewayFulltextRequests(gateway) if fulltext else services.fulltext_requests
+            ),
         )
 
     def _with_run_llm(self, body: LlmSettingsBody) -> Services:
@@ -509,14 +513,21 @@ class RunService:
                 return self.state(existing), False
             # Model settings are checked before anything is claimed or written.
             services = self.services_for_run(None, req.llm)
-            if req.sources is not None and not self.config.api.worker_url:
-                self._with_sources(services, "pending", req.sources)  # raises 422 when unusable
+            fulltext_required = (
+                req.fulltext_required if "fulltext_required" in req.model_fields_set
+                else services.config.research.fulltext_required
+            )
+            sources = req.sources
+            if fulltext_required and self.config.api.worker_url:
+                sources = (sources or RunSourcesBody()).model_copy(update={"fulltext": True})
+            if sources is not None and not self.config.api.worker_url:
+                self._with_sources(services, "pending", sources)  # raises 422 when unusable
             run_id = self.store.claim_platform_id(req.platform_run_id, new_run_id())
             if self.store.exists(run_id):
                 return self.state(run_id), False
-            if req.sources is not None:
-                services = self._with_sources(services, req.platform_run_id, req.sources)
-            if req.llm is not None or req.sources is not None:
+            if sources is not None:
+                services = self._with_sources(services, req.platform_run_id, sources)
+            if req.llm is not None or sources is not None:
                 self._run_services[run_id] = services
             self.store.run_dir(run_id).mkdir(parents=True, exist_ok=True)
             self.deliveries.write_meta(
@@ -538,11 +549,16 @@ class RunService:
                 run_id=run_id,
                 platform_run_id=req.platform_run_id,
                 budget_usd=float(req.budget_usd),
+                fulltext_required=fulltext_required,
+                fulltext_wait_seconds=(
+                    req.fulltext_wait_seconds if "fulltext_wait_seconds" in req.model_fields_set
+                    else None
+                ),
             )
             await self._start(run_pipeline(request, services), run_id)
             extra = self._llm_record(req.llm)
-            if req.sources is not None:
-                extra["run_sources"] = req.sources.model_dump()
+            if sources is not None:
+                extra["run_sources"] = sources.model_dump()
             if extra:
                 self.store.update_run(run_id, **extra)
         return self.state(run_id), True
@@ -596,8 +612,13 @@ class RunService:
     async def resume(self, run_id: str, llm: LlmSettingsBody | None = None) -> str:
         record = self.record(run_id)
         status = RunStatus(record["status"])
-        if status in (RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.CANCELLED):
+        retry_coverage = (record.get("error") or {}).get("code") == "FULLTEXT_COVERAGE"
+        if status in (RunStatus.COMPLETED, RunStatus.CANCELLED) or (
+            status is RunStatus.FAILED and not retry_coverage
+        ):
             raise _conflict("RUN_FINISHED")
+        if status is RunStatus.FAILED and self.control.is_active(run_id):
+            raise _conflict("RUN_BUSY")
         if llm is not None:
             self.services_for_run(run_id, llm)
             self.store.update_run(run_id, **self._llm_record(llm))

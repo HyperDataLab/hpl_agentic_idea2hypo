@@ -201,7 +201,10 @@ async function runMeta(deps: Deps, runId: string): Promise<RunMeta & { lastSeq: 
   return (await response.json()) as RunMeta & { lastSeq: number };
 }
 
-const RUN_FIELDS = ['topic', 'domains', 'review_mode', 'budget_usd', 'llm', 'sources'] as const;
+const RUN_FIELDS = [
+  'topic', 'domains', 'review_mode', 'budget_usd', 'llm', 'sources',
+  'fulltext_required', 'fulltext_wait_seconds',
+] as const;
 
 const INTENT_KINDS = ['test', 'compare', 'explain', 'explore_dataset'] as const;
 
@@ -863,6 +866,8 @@ const LAB_ROUTES: [string, RegExp][] = [
   ['GET', /^\/corpora\/[0-9a-f-]{36}$/i],
   // A published paper model (full text), keyed `sha256-<hex>` of its PDF or by its local id.
   ['GET', /^\/v1\/papers\/[A-Za-z0-9-]{1,80}\/model$/],
+  ['POST', /^\/v1\/fulltext\/requests$/],
+  ['GET', /^\/v1\/fulltext\/requests\/[0-9a-f-]{36}$/i],
 ];
 
 async function fulltext(deps: Deps, request: Request, token: string): Promise<Response> {

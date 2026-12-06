@@ -81,6 +81,10 @@ Schemas (`api/schemas.py`):
 - `RunStateResponse`: the same plus `last_source_seq`. `status` is one of `running`, `paused`,
   `awaiting_review`, `completed`, `failed`. A cancelled run is reported as `failed` with message
   `Cancelled by user` (the existing consumer has no `cancelled` status).
+- `fulltext_required` (default `false`) and `fulltext_wait_seconds` (default `600`, `0` to skip
+  waiting) override the engine's stage 6 settings for this run. The stage contract describes the
+  coverage requirement and the PaperLab request metadata. `POST /runs/{id}/resume` retries a run
+  that failed with `FULLTEXT_COVERAGE` using its saved PaperLab requests.
 - `cost_usd` is a decimal string **only when the configured pricing priced at least one call**;
   otherwise it is `null` (never `"0.00"`). `budget_usd` is enforced when a cost is known: the run
   pauses with reason `budget_exceeded`. With no `llm.pricing` there is no monetary cap.

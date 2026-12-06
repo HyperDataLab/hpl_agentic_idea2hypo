@@ -50,7 +50,8 @@ class RunSourcesBody(BaseModel):
     fulltext: bool = Field(
         default=False,
         description=(
-            "Read PDFs Paper Fetch Hub stored (GROBID) in stage 6; on whenever a corpus is picked"
+            "Read lab PDFs and request missing full texts from PaperLab in stage 6; "
+            "on whenever a corpus is picked"
         ),
     )
 
@@ -122,6 +123,12 @@ class RunCreateRequest(BaseModel):
         default="copilot", description="Review mode controlling human gates"
     )
     budget_usd: Decimal = Field(default=Decimal("5.00"), gt=0, description="Budget in USD")
+    fulltext_required: bool = Field(
+        default=False, description="Require full text for at least 70% and 5 shortlisted papers"
+    )
+    fulltext_wait_seconds: int = Field(
+        default=600, ge=0, description="Maximum seconds to poll PaperLab; 0 submits without waiting"
+    )
     callback_url: str = Field(description="Webhook base URL for event delivery")
     llm: LlmSettingsBody | None = Field(
         default=None, description="Run-scoped model settings; default: the configured model"

@@ -6,11 +6,13 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from enum import IntEnum, StrEnum
+from time import monotonic
 from typing import TYPE_CHECKING, Any
 
 from idea2hypothesis.config import Config
 from idea2hypothesis.literature.corpus import CorpusPort
 from idea2hypothesis.literature.fulltext import FulltextPort
+from idea2hypothesis.literature.fulltext_requests import FulltextRequestsPort
 from idea2hypothesis.literature.models import LiteraturePort
 from idea2hypothesis.literature.snowball import CitationGraphPort
 from idea2hypothesis.llm.models import LLMPort
@@ -105,6 +107,8 @@ class RunRequest:
     budget_usd: float | None = None
     #: The researcher's case (intent, context, constraints, references) as plain data, or ``None``.
     case: dict[str, Any] | None = None
+    fulltext_required: bool | None = None
+    fulltext_wait_seconds: int | None = None
 
 
 @dataclass(frozen=True)
@@ -155,6 +159,8 @@ class Services:
     control: RunControl = field(default_factory=RunControl)
     hardware: Callable[[], HardwareProfile] | None = None
     sleep: Sleep = asyncio.sleep
+    fulltext_requests: FulltextRequestsPort | None = None
+    clock: Callable[[], float] = monotonic
 
 
 @dataclass
@@ -187,6 +193,8 @@ class StageContext:
     fulltext: FulltextPort | None = None
     corpus: CorpusPort | None = None
     citations: CitationGraphPort | None = None
+    fulltext_requests: FulltextRequestsPort | None = None
+    clock: Callable[[], float] = monotonic
 
     def llm_for(self, agent: str | None) -> LLMPort:
         """The client of a stage-8 agent; the main client when the agent has none of its own."""

@@ -12,6 +12,8 @@ Routes used (Worker side mirrors this list):
 * ``GET  /v1/data/corpora/{id}``  a PaperLab corpus (new store; 204 empty body when missing)
 * ``GET  /corpora/{id}``           a PaperLab corpus (legacy store; 404 when missing)
 * ``GET  /v1/papers/{id}/model``   a published PaperLab paper model (``sha256-<hex>`` of its file)
+* ``POST /v1/fulltext/requests``   queue missing full texts by DOI
+* ``GET  /v1/fulltext/requests/{id}``  status of a full-text request
 * ``POST /fulltext``               ``{"doi": ...}`` -> GROBID TEI of the PDF Paper Fetch Hub stored,
                                    404 when the lab has no PDF for that DOI
 """
@@ -27,7 +29,11 @@ from idea2hypothesis.literature.providers.http import ProviderError
 
 
 class LabUnavailable(ProviderError):
-    """The Worker or the service behind it answered with an error (never fatal to a run)."""
+    """The Worker or the service behind it could not complete a call."""
+
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 class LabGateway:
@@ -60,7 +66,10 @@ class LabGateway:
             code = str(body.get("error") or "") if isinstance(body, dict) else ""
         except ValueError:
             pass
-        return LabUnavailable(f"lab {path}: HTTP {response.status_code} {code}".strip())
+        return LabUnavailable(
+            f"lab {path}: HTTP {response.status_code} {code}".strip(),
+            status_code=response.status_code,
+        )
 
     async def post_json(self, path: str, body: dict[str, Any]) -> Any:
         response = await self._send("POST", path, json=body)
@@ -68,10 +77,10 @@ class LabGateway:
             raise self._error(path, response)
         return response.json()
 
-    async def get_json(self, path: str) -> Any | None:
+    async def get_json(self, path: str, *, missing_statuses: tuple[int, ...] = (204, 404)) -> Any:
         """JSON body, or ``None`` for 404 and 204 (not found)."""
         response = await self._send("GET", path)
-        if response.status_code in (204, 404):
+        if response.status_code in missing_statuses:
             return None
         if response.status_code >= 400:
             raise self._error(path, response)

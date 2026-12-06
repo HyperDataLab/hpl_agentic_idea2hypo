@@ -144,6 +144,7 @@ beforeEach(() => {
     paperlab: async (path, init) => {
       paperlabCalls.push({ path, init });
       if (path === '/grobid/fulltext') return new Response('<TEI/>', { headers: { 'Content-Type': 'application/xml' } });
+      if (path === '/v1/fulltext/requests') return Response.json({ items: [] }, { status: 201 });
       return Response.json({ papers: [] });
     },
     bucket,
@@ -170,7 +171,10 @@ async function start() {
     method: 'POST',
     token: GOOD,
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ topic: 'A topic long enough', review_mode: 'copilot', llm: LLM, sources: { lab_kg: true }, extra: 1 }),
+    body: JSON.stringify({
+      topic: 'A topic long enough', review_mode: 'copilot', llm: LLM, sources: { lab_kg: true },
+      fulltext_required: true, fulltext_wait_seconds: 0, extra: 1,
+    }),
   });
   return response;
 }
@@ -196,6 +200,8 @@ describe('public routes', () => {
       review_mode: 'copilot',
       llm: LLM,
       sources: { lab_kg: true },
+      fulltext_required: true,
+      fulltext_wait_seconds: 0,
     });
     expect(new Headers(engineCalls[0]?.init?.headers).get('X-Service-Key')).toBe(KEY);
     expect(runs.logs.get('run-1')?.meta()).toMatchObject({ engineRunId: 'i2h-engine-1', projectId: 'proj-1' });
@@ -372,6 +378,30 @@ describe('internal routes', () => {
     expect(await found.text()).toBe('<TEI/>');
     const missing = await internal('/internal/runs/run-1/lab/fulltext', { method: 'POST', body: '{"doi":"10.1000/none"}' });
     expect(missing.status).toBe(404);
+  });
+
+  it('forwards PaperLab full-text queue requests and status with the newest token', async () => {
+    await start();
+    await call('/v1/projects/proj-1/runs/run-1', { token: GOOD });
+    const route = '/v1/fulltext/requests';
+    const base = `/internal/runs/run-1/lab${route}`;
+    const body = JSON.stringify({ runId: 'i2h-engine-1', dois: ['10.1000/abc'], required: [] });
+    const submitted = await internal(base, { method: 'POST', body });
+    expect(submitted.status).toBe(201);
+    expect(await submitted.json()).toEqual({ items: [] });
+    expect(paperlabCalls[0]).toMatchObject({
+      path: route, init: { method: 'POST', body, headers: { Authorization: `Bearer ${GOOD}` } },
+    });
+
+    const requestId = '0f8e2a4c-1b3d-4e5f-8a9b-0c1d2e3f4a5b';
+    runs.tokens.set('run-1', { token: 'newest-token', exp: Date.now() / 1000 + 3600 });
+    expect((await internal(`${base}/${requestId}`)).status).toBe(200);
+    expect(paperlabCalls[1]).toMatchObject({
+      path: `${route}/${requestId}`, init: { method: 'GET', headers: { Authorization: 'Bearer newest-token' } },
+    });
+    expect((await internal(base)).status).toBe(404);
+    expect((await internal(`${base}/invalid`)).status).toBe(404);
+    expect(paperlabCalls).toHaveLength(2);
   });
 });
 
