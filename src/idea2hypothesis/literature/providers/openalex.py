@@ -30,7 +30,7 @@ BASE_URL = "https://api.openalex.org/works"
 MAX_PER_REQUEST = 50
 _SELECT = (
     "id,title,authorships,publication_year,primary_location,"
-    "cited_by_count,doi,ids,abstract_inverted_index,type,referenced_works"
+    "cited_by_count,doi,ids,abstract_inverted_index,type,referenced_works,is_retracted"
 )
 
 
@@ -85,7 +85,11 @@ class OpenAlexProvider:
         """Works by OpenAlex id (``W123``) or DOI, at most 50 of each per request."""
         papers: list[Paper] = []
         short = [i.rsplit("/", 1)[-1] for i in openalex_ids if re.fullmatch(r"(?:.*/)?W\d+", i)]
-        clean = [d for d in (normalise_doi(d) for d in dois) if d.startswith("10.")]
+        clean = [
+            d
+            for d in (normalise_doi(d) for d in dois)
+            if d.startswith("10.") and "," not in d and "|" not in d
+        ]
         for key, values in (("openalex", short), ("doi", clean)):
             for start in range(0, len(values), MAX_PER_REQUEST):
                 chunk = values[start : start + MAX_PER_REQUEST]
@@ -98,7 +102,13 @@ class OpenAlexProvider:
                 )
         return papers
 
-    async def _works(self, params: dict[str, Any]) -> list[Paper]:
+    async def filtered(self, query: str, filters: Sequence[str], **params: str) -> dict[str, Any]:
+        """Raw works or group counts for a title-and-abstract search."""
+        return await self._request(
+            {"filter": ",".join((f"title_and_abstract.search:{query}", *filters)), **params}
+        )
+
+    async def _request(self, params: dict[str, Any]) -> dict[str, Any]:
         def prepare(account: SourceAccount) -> dict[str, Any]:
             # mailto puts the request in OpenAlex's polite pool; api_key gives it its own quota.
             sent = dict(params)
@@ -126,11 +136,21 @@ class OpenAlexProvider:
             sleep=self._sleep,
         )
         try:
-            results = response.json().get("results", [])
+            data = response.json()
         except ValueError as exc:
             raise ProviderError("openalex: invalid JSON response") from exc
+        if not isinstance(data, dict):
+            raise ProviderError("openalex: expected a JSON object")
+        return data
+
+    async def _works(self, params: dict[str, Any]) -> list[Paper]:
+        results = (await self._request(params)).get("results")
+        if not isinstance(results, list):
+            raise ProviderError("openalex: missing works list")
         papers: list[Paper] = []
-        for item in results if isinstance(results, list) else []:
+        for item in results:
+            if not isinstance(item, dict):
+                continue
             try:
                 papers.append(parse_work(item))
             except (KeyError, TypeError, ValueError):
@@ -175,7 +195,13 @@ def parse_work(item: dict[str, Any]) -> Paper:
         url = f"https://doi.org/{doi}"
     else:
         url = openalex_id
-    record = SourceRecord(provider="openalex", source_id=openalex_id, url=openalex_id or url)
+    retracted = item.get("is_retracted")
+    record = SourceRecord(
+        provider="openalex",
+        source_id=openalex_id,
+        url=openalex_id or url,
+        retracted=retracted if isinstance(retracted, bool) else None,
+    )
     return Paper(
         paper_id="",
         title=title,
@@ -188,6 +214,7 @@ def parse_work(item: dict[str, Any]) -> Paper:
         arxiv_id=arxiv_id,
         url=url,
         source_records=(record,),
+        retracted=retracted is True,
         references=tuple(
             r.rsplit("/", 1)[-1] for r in item.get("referenced_works") or [] if isinstance(r, str)
         ),

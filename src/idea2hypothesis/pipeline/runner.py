@@ -188,6 +188,7 @@ def build_context(
         fulltext=services.fulltext,
         corpus=services.corpus,
         citations=services.citations,
+        landscape=services.landscape,
     )
 
 

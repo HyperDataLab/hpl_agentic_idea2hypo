@@ -49,6 +49,19 @@ def test_normalisers() -> None:
     assert normalise_title("A  Study: of ÉCOLE!") == "a study of ecole"
 
 
+def test_retracted_survives_deduplication_and_old_papers_load() -> None:
+    crossref = mk("Sleep and exams", "crossref", "10.1000/s", doi="10.1000/s", citation_count=80)
+    openalex = mk("Sleep and exams", "openalex", "W1", doi="10.1000/s", retracted=True)
+
+    (merged,), _ = deduplicate([crossref, openalex])
+
+    assert merged.citation_count == 80
+    assert Paper.from_dict(merged.to_dict()).retracted is True
+    old = crossref.to_dict()
+    del old["retracted"]
+    assert Paper.from_dict(old).retracted is False
+
+
 def test_dedup_by_doi_arxiv_and_title_merges_provenance() -> None:
     papers = [
         mk("Sleep and exams", "openalex", "W1", doi="10.1/A", citation_count=10),

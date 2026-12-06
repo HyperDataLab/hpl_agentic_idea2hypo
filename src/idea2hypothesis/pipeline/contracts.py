@@ -19,6 +19,8 @@ from typing import Any
 
 import yaml
 
+from idea2hypothesis.literature.landscape import DISCLAIMER as LANDSCAPE_DISCLAIMER
+from idea2hypothesis.literature.landscape import MAX_GAPS
 from idea2hypothesis.pipeline.models import Stage
 from idea2hypothesis.storage.artifacts import ArtifactStore
 
@@ -223,6 +225,10 @@ def check_candidates(rows: list[dict[str, Any]]) -> Findings:
             f.require(pid not in ids, f"duplicate paper_id {pid}")
             ids.add(str(pid))
         f.require(_text(row.get("title")), f"candidates[{i}].title is required")
+        f.require(
+            isinstance(row.get("retracted", False), bool),
+            f"candidates[{i}].retracted must be a boolean",
+        )
         records = row.get("source_records")
         if f.require(
             isinstance(records, list) and records,
@@ -233,7 +239,8 @@ def check_candidates(rows: list[dict[str, Any]]) -> Findings:
                     isinstance(record, dict)
                     and _text(record.get("provider"))
                     and _text(record.get("source_id"))
-                    and _text(record.get("retrieved_at")),
+                    and _text(record.get("retrieved_at"))
+                    and isinstance(record.get("retracted", False), bool),
                     f"candidates[{i}] has an incomplete source record",
                 )
         for key in (
@@ -254,12 +261,17 @@ def check_screen(
 ) -> Findings:
     f = Findings()
     candidate_ids = {str(c["paper_id"]) for c in candidates}
+    retracted = {str(c["paper_id"]) for c in candidates if c.get("retracted") is True}
     f.require(shortlist, "the shortlist is empty")
     shortlist_ids = [str(r.get("paper_id")) for r in shortlist]
     f.require(len(set(shortlist_ids)) == len(shortlist_ids), "shortlist contains duplicate papers")
     for row in shortlist:
         pid = row.get("paper_id")
         f.require(pid in candidate_ids, f"shortlisted paper {pid} is not a collected candidate")
+        f.require(
+            pid not in retracted and not row.get("retracted"),
+            f"shortlisted paper {pid} is retracted",
+        )
         for key in ("relevance_score", "quality_score"):
             value = row.get(key)
             f.require(
@@ -279,7 +291,12 @@ def check_screen(
     for pid, d in by_id.items():
         f.require(d.get("decision") in DECISIONS, f"review decision for {pid} is invalid")
         f.require(_text(d.get("reason")), f"review decision for {pid} has no reason")
-        if d.get("decision") in ("unscored", "prefiltered"):
+        if pid in retracted:
+            f.require(
+                d.get("decision") == "rejected" and d.get("reason") == "retracted",
+                f"review must record {pid} as rejected with reason retracted",
+            )
+        if pid in retracted or d.get("decision") in ("unscored", "prefiltered"):
             f.require(
                 d.get("relevance_score") is None and d.get("quality_score") is None,
                 f"{pid} was not scored and must not carry scores",
@@ -297,6 +314,9 @@ def check_card(card: Any, shortlist_ids: set[str]) -> Findings:
         _text(cid) and cid == card_id_for(str(pid)), f"card {cid}: card_id must be card-<paper_id>"
     )
     f.require(pid in shortlist_ids, f"card {cid}: paper {pid} is not in the shortlist")
+    f.require(
+        isinstance(card.get("retracted", False), bool), f"card {cid}: retracted must be a boolean"
+    )
     f.require(
         card.get("evidence_scope") in EVIDENCE_SCOPES,
         f"card {cid}: evidence_scope must be one of {list(EVIDENCE_SCOPES)}",
@@ -852,6 +872,7 @@ def _v_literature_screen(ld: _Loader, f: Findings) -> None:
 def _v_knowledge_extract(ld: _Loader, f: Findings) -> None:
     shortlist = ld.jsonl(Stage.LITERATURE_SCREEN, "shortlist.jsonl")
     ids = {str(r["paper_id"]) for r in shortlist}
+    retracted = {str(r["paper_id"]) for r in shortlist if r.get("retracted") is True}
     cards = _card_rows(ld)
     if not f.require(cards, "no knowledge cards were produced"):
         return
@@ -859,6 +880,10 @@ def _v_knowledge_extract(ld: _Loader, f: Findings) -> None:
     for card in cards:
         f.extend(check_card(card, ids))
         pid = str(card.get("paper_id"))
+        f.require(
+            card.get("retracted", False) == (pid in retracted),
+            f"card {card.get('card_id')}: retracted must match the shortlisted paper",
+        )
         f.require(pid not in seen_papers, f"more than one card for paper {pid}")
         seen_papers.add(pid)
         f.require(
@@ -894,6 +919,86 @@ def hypothesis_reference_sets(
     return gaps, refs
 
 
+def _check_landscape(f: Findings, lab: Any, summary: Any, gaps: list[dict[str, Any]]) -> None:
+    if not f.require(
+        isinstance(lab, dict)
+        and isinstance(summary, dict)
+        and lab.get("disclaimer") == summary.get("disclaimer") == LANDSCAPE_DISCLAIMER,
+        "novelty_lab.json and its landscape summary must be labelled as leads",
+    ):
+        return
+    warnings = lab.get("warnings")
+    f.require(
+        isinstance(warnings, list) and all(_text(w) for w in warnings),
+        "novelty_lab.json needs a warnings list",
+    )
+    duplication = lab.get("duplication")
+    if f.require(
+        isinstance(duplication, dict)
+        and duplication.get("mode") in ("general", "sr")
+        and duplication["mode"] == summary.get("mode"),
+        "landscape duplication mode must be general or sr and match the summary",
+    ):
+        for key, cap in (("neighbours", 10), ("existing_reviews", 10), ("existing_protocols", 5)):
+            rows = duplication.get(key)
+            if f.require(
+                key in duplication
+                and (rows is None or isinstance(rows, list) and len(rows) <= cap),
+                f"landscape {key} must be null or a list of up to {cap} works",
+            ):
+                f.require(
+                    key in summary and summary[key] == (None if rows is None else len(rows)),
+                    f"landscape {key} count differs from the summary",
+                )
+    expected = [{"gap_id": gap["id"], "statement": gap["text"]} for gap in gaps[:MAX_GAPS]]
+    rows = lab.get("gap_saturation")
+    if f.require(
+        isinstance(rows, list)
+        and all(isinstance(row, dict) for row in rows)
+        and [{k: row.get(k) for k in ("gap_id", "statement")} for row in rows] == expected,
+        "landscape saturation must follow the first stored gaps in order",
+    ):
+        for row in rows:
+            total = row.get("total_estimate")
+            f.require(
+                total is None or type(total) is int and total >= 0,
+                f"landscape {row['gap_id']} total_estimate must be null or a count",
+            )
+            counts = row.get("counts_by_year")
+            if counts is None:
+                f.require(total is None, f"landscape {row['gap_id']} estimate needs annual counts")
+            elif f.require(
+                isinstance(counts, dict)
+                and counts
+                and all(
+                    re.fullmatch(r"\d{4}", year) and type(count) is int and count >= 0
+                    for year, count in counts.items()
+                ),
+                f"landscape {row['gap_id']} needs non-negative counts by year",
+            ):
+                f.require(
+                    total == sum(counts.values()),
+                    f"landscape {row['gap_id']} estimate must sum the annual counts",
+                )
+            recent = row.get("closest_recent")
+            f.require(
+                recent is None or isinstance(recent, list) and len(recent) <= 5,
+                f"landscape {row['gap_id']} closest_recent must have up to five works",
+            )
+        f.require(
+            summary.get("gap_saturation")
+            == [
+                {"gap_id": row["gap_id"], "total_estimate": row.get("total_estimate")}
+                for row in rows
+            ],
+            "landscape gap estimates differ from the summary",
+        )
+    f.require(
+        lab.get("skipped") == summary.get("skipped") == len(gaps) - len(expected),
+        "landscape skipped count must account for the remaining gaps",
+    )
+
+
 def _v_hypothesis_gen(ld: _Loader, f: Findings) -> None:
     synthesis = ld.json(Stage.SYNTHESIS, "synthesis.json")
     data = ld.json(Stage.HYPOTHESIS_GEN, "hypotheses.json")
@@ -913,6 +1018,11 @@ def _v_hypothesis_gen(ld: _Loader, f: Findings) -> None:
             isinstance(report, dict) and report.get("kind") == "novelty_assessment",
             "novelty_report.json must be labelled as a novelty assessment",
         )
+        if isinstance(report, dict) and (
+            "landscape" in report or ld.art.exists(stage, "novelty_lab.json")
+        ):
+            lab = ld.json(Stage.HYPOTHESIS_GEN, "novelty_lab.json")
+            _check_landscape(f, lab, report.get("landscape"), synthesis["gaps"])
 
 
 def cluster_members(synthesis: dict[str, Any]) -> dict[str, set[str]]:

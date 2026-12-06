@@ -11,6 +11,7 @@ row then carries a ``graph`` entry, and ``search_meta.json`` a ``snowball`` entr
 
 from __future__ import annotations
 
+import dataclasses
 import re
 import time
 from typing import Any
@@ -20,8 +21,16 @@ import httpx
 from idea2hypothesis.literature.citations import papers_to_bibtex
 from idea2hypothesis.literature.corpus import CORPUS_PROVIDER, CorpusSeed
 from idea2hypothesis.literature.dedup import deduplicate
-from idea2hypothesis.literature.models import Paper, SearchReport, SourceStats, normalise_title
+from idea2hypothesis.literature.models import (
+    Paper,
+    SearchReport,
+    SourceStats,
+    normalise_doi,
+    normalise_title,
+)
 from idea2hypothesis.literature.novelty import extract_keywords
+from idea2hypothesis.literature.providers.http import ProviderError
+from idea2hypothesis.literature.providers.openalex import MAX_PER_REQUEST
 from idea2hypothesis.literature.snowball import SnowballResult, pick_seeds, snowball
 from idea2hypothesis.pipeline.control import PAUSE, RunInterrupted
 from idea2hypothesis.pipeline.models import StageContext
@@ -144,6 +153,7 @@ async def run(ctx: StageContext) -> list[str]:
             await ctx.progress("snowball", **graph.stats)
             if added:
                 unique, _ = deduplicate([*unique, *added])
+    unique, retraction_warnings = await _check_retractions(ctx, unique)
     unique.sort(key=lambda p: (p.citation_count, p.year), reverse=True)
     duplicates = raw - dropped + len(anchors) + len(added) - len(unique)
     errors = [f"{n}: {e}" for n, s in per_source.items() for e in s.errors]
@@ -191,7 +201,7 @@ async def run(ctx: StageContext) -> list[str]:
     ctx.artifacts.write_text(STAGE, "references.bib", papers_to_bibtex(unique))
     ctx.artifacts.write_json(STAGE, "search_meta.json", meta)
 
-    warnings = [f"source error: {e}" for e in errors[:10]]
+    warnings = [*retraction_warnings, *(f"source error: {e}" for e in errors[:10])]
     if graph is not None:
         warnings += [f"citation snowball: {e}" for e in graph.errors[:5]]
     if snowball_failure:
@@ -202,6 +212,46 @@ async def run(ctx: StageContext) -> list[str]:
     if failed_sources:
         warnings.append(f"no results from: {', '.join(sorted(failed_sources))}")
     return warnings
+
+
+async def _check_retractions(
+    ctx: StageContext, papers: list[Paper]
+) -> tuple[list[Paper], list[str]]:
+    if ctx.citations is None:
+        return papers, []
+    dois = list(
+        dict.fromkeys(
+            normalise_doi(p.doi)
+            for p in papers
+            if p.doi
+            and not p.retracted
+            and not any(
+                r.provider == "openalex"
+                and r.source_id
+                and r.retracted is not None
+                and r.has_doi is not False
+                for r in p.source_records
+            )
+        )
+    )
+    dois = [doi for doi in dois if doi.startswith("10.") and "," not in doi and "|" not in doi]
+    warnings: list[str] = []
+    retracted: set[str] = set()
+    for start in range(0, len(dois), MAX_PER_REQUEST):
+        await ctx.safe_point()
+        batch = dois[start : start + MAX_PER_REQUEST]
+        try:
+            found = await ctx.citations.lookup(dois=batch)
+        except ProviderError as exc:
+            warnings.append(f"OpenAlex retraction check: {exc}")
+        else:
+            retracted.update(
+                normalise_doi(p.doi) for p in found if p.retracted and normalise_doi(p.doi) in batch
+            )
+    return [
+        dataclasses.replace(p, retracted=True) if normalise_doi(p.doi) in retracted else p
+        for p in papers
+    ], warnings
 
 
 def rate_limit_reason(per_source: dict[str, SourceStats]) -> str:

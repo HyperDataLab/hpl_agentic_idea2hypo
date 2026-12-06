@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from idea2hypothesis.config import Config
+from idea2hypothesis.literature.landscape import LandscapeChecks
 from idea2hypothesis.literature.models import LiteraturePort
-from idea2hypothesis.literature.search import build_literature, build_openalex
+from idea2hypothesis.literature.search import FileCache, build_literature, build_openalex
 from idea2hypothesis.llm.factory import build_llm, build_reviewer
 from idea2hypothesis.llm.models import LLMPort
 from idea2hypothesis.memory.ideation import IdeationMemory
@@ -35,6 +36,9 @@ def build_services(
     memory = None
     if config.runtime.ideation_memory:
         memory = IdeationMemory(store_dir=config.runs_root / MEMORY_DIRNAME, embed_fn=hashing_embed)
+    # An injected literature service has no implicit network dependencies.
+    openalex = build_openalex(config.literature) if literature is None else None
+    cache = FileCache(config.cache_root / "literature") if config.literature.cache else None
     return Services(
         config=config,
         llm=llm or build_llm(config.llm),
@@ -44,10 +48,10 @@ def build_services(
         events=events,
         reviewer=reviewer if reviewer is not None else build_reviewer(config),
         memory=memory,
-        # Real runs only: an injected literature port means a test or a custom source.
-        citations=(
-            build_openalex(config.literature)
-            if config.literature.snowball and literature is None
+        citations=openalex,
+        landscape=(
+            LandscapeChecks(openalex, cache)
+            if openalex is not None and config.research.novelty_check
             else None
         ),
     )

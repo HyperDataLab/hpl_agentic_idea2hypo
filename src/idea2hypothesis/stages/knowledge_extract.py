@@ -55,6 +55,8 @@ def render_card_markdown(card: dict[str, Any]) -> str:
         + (f" ({card['fulltext_source']})" if card.get("fulltext_source") else ""),
         "",
     ]
+    if card.get("retracted") is True:
+        lines += ["**Retracted**", ""]
     for key in CARD_FIELDS:
         lines += [f"## {key.title()}", "", str(card[key]) if card[key] else "_unknown_", ""]
     return "\n".join(lines)
@@ -142,6 +144,7 @@ async def _extract(
         "doi": paper.get("doi") or None,
         "arxiv_id": paper.get("arxiv_id") or None,
         "url": paper.get("url") or None,
+        "retracted": paper.get("retracted") is True,
         "evidence_scope": scope,
         "fulltext_source": source,
         **{k: (data[k].strip() or None) if isinstance(data[k], str) else None for k in CARD_FIELDS},
@@ -182,6 +185,8 @@ async def run(ctx: StageContext) -> list[str]:
         if card is None:
             card = await _extract(ctx, paper, fulltexts.get(str(paper["paper_id"])))
             ctx.artifacts.write_partial(STAGE, ctx.attempt, _partial_name(paper), card)
+        else:
+            card = {**card, "retracted": paper.get("retracted") is True}
         done += 1
         await ctx.progress(
             "card", partial=_partial_name(paper), card_id=card["card_id"], index=done,

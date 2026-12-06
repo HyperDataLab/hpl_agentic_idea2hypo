@@ -21,6 +21,7 @@ from idea2hypothesis.storage.artifacts import ArtifactStore
 from idea2hypothesis.storage.runs import RunStore
 
 if TYPE_CHECKING:
+    from idea2hypothesis.literature.landscape import LandscapeChecks
     from idea2hypothesis.memory.ideation import IdeationMemory
     from idea2hypothesis.resources.hardware import HardwareProfile
 
@@ -150,11 +151,12 @@ class Services:
     fulltext: FulltextPort | None = None
     #: PaperLab corpora of the run, read as anchor papers in stage 4; ``None`` when none.
     corpus: CorpusPort | None = None
-    #: OpenAlex citation graph for the stage-4 snowball; ``None`` turns the snowball off.
+    #: OpenAlex lookup for stage-4 retraction checks and the citation snowball.
     citations: CitationGraphPort | None = None
     control: RunControl = field(default_factory=RunControl)
     hardware: Callable[[], HardwareProfile] | None = None
     sleep: Sleep = asyncio.sleep
+    landscape: LandscapeChecks | None = None
 
 
 @dataclass
@@ -187,6 +189,7 @@ class StageContext:
     fulltext: FulltextPort | None = None
     corpus: CorpusPort | None = None
     citations: CitationGraphPort | None = None
+    landscape: LandscapeChecks | None = None
 
     def llm_for(self, agent: str | None) -> LLMPort:
         """The client of a stage-8 agent; the main client when the agent has none of its own."""
