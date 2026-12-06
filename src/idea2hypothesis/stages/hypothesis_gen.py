@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any
 
+from idea2hypothesis.literature.landscape import DISCLAIMER as LANDSCAPE_DISCLAIMER
+from idea2hypothesis.literature.landscape import MAX_GAPS
 from idea2hypothesis.literature.novelty import check_novelty
 from idea2hypothesis.pipeline.contracts import (
     Findings,
@@ -286,6 +289,83 @@ def _check_rankings(data: Any) -> Findings:
     return f
 
 
+async def _landscape(
+    ctx: StageContext, gaps: list[dict[str, Any]], warnings: list[str]
+) -> dict[str, Any]:
+    # The run has no research-type field. review_mode controls human approval gates.
+    port = ctx.landscape
+    duplication = {
+        "mode": "general",
+        "neighbours": None,
+        "existing_reviews": None,
+        "existing_protocols": None,
+    }
+    issues: list[str] = []
+    if port is None:
+        issues.append("OpenAlex landscape checks unavailable")
+    else:
+        duplication, errors = await _landscape_check(
+            ctx, "duplication-test.json", ctx.topic, port.duplication_test
+        )
+        issues.extend(f"duplication test: {error}" for error in errors)
+
+    saturation = []
+    for index, gap in enumerate(gaps[:MAX_GAPS], 1):
+        row = {"gap_id": gap["id"], "statement": gap["text"]}
+        if port is not None:
+            result, errors = await _landscape_check(
+                ctx, f"gap-saturation-{index}.json", gap["text"], port.gap_saturation
+            )
+            row.update(result)
+            issues.extend(f"gap saturation {gap['id']}: {error}" for error in errors)
+        saturation.append(row)
+
+    skipped = len(gaps) - len(saturation)
+    ctx.artifacts.write_json(
+        STAGE,
+        "novelty_lab.json",
+        {
+            "disclaimer": LANDSCAPE_DISCLAIMER,
+            "duplication": duplication,
+            "gap_saturation": saturation,
+            "skipped": skipped,
+            "warnings": issues,
+        },
+    )
+    warnings.extend(issues)
+    return {
+        "disclaimer": LANDSCAPE_DISCLAIMER,
+        "mode": duplication["mode"],
+        **{
+            key: len(duplication[key]) if duplication.get(key) is not None else None
+            for key in ("neighbours", "existing_reviews", "existing_protocols")
+        },
+        "gap_saturation": [
+            {"gap_id": row["gap_id"], "total_estimate": row.get("total_estimate")}
+            for row in saturation
+        ],
+        "skipped": skipped,
+    }
+
+
+async def _landscape_check(
+    ctx: StageContext,
+    name: str,
+    statement: str,
+    check: Callable[[str], Awaitable[tuple[dict[str, Any], list[str]]]],
+) -> tuple[dict[str, Any], list[str]]:
+    """Reuse a completed advisory check if stage 8 resumes after a pause."""
+    await ctx.safe_point()
+    cached = ctx.artifacts.read_partial(STAGE, ctx.attempt, name)
+    if isinstance(cached, dict) and cached.get("statement") == statement:
+        return cached["result"], cached["warnings"]
+    result, warnings = await check(statement)
+    ctx.artifacts.write_partial(
+        STAGE, ctx.attempt, name, {"statement": statement, "result": result, "warnings": warnings}
+    )
+    return result, warnings
+
+
 async def run(ctx: StageContext) -> list[str]:
     synthesis = ctx.artifacts.read_json(7, "synthesis.json")
     cards = load_cards(ctx)
@@ -356,6 +436,7 @@ async def run(ctx: StageContext) -> list[str]:
             papers_already_seen=seen,
             year_min=int(queries_doc.get("year_min") or 0),
         )
+        report["landscape"] = await _landscape(ctx, synthesis["gaps"], warnings)
         ctx.artifacts.write_json(STAGE, "novelty_report.json", report)
         if report["assessment"] == "insufficient_data":
             warnings.append("novelty assessment had insufficient search coverage")

@@ -87,6 +87,7 @@ class SourceRecord:
     #: What this source's own record said, kept when duplicates merge (None: not recorded).
     citations: int | None = None
     has_doi: bool | None = None
+    retracted: bool | None = None
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -99,6 +100,8 @@ class SourceRecord:
             out["citations"] = self.citations
         if self.has_doi is not None:
             out["has_doi"] = self.has_doi
+        if self.retracted is not None:
+            out["retracted"] = self.retracted
         return out
 
 
@@ -119,6 +122,7 @@ class Paper:
     #: OpenAlex ids (``W123``) this work cites, when the source listed them; used by the
     #: citation snowball of stage 4 and never serialised.
     references: tuple[str, ...] = field(default=(), compare=False, repr=False)
+    retracted: bool = False
 
     @property
     def providers(self) -> tuple[str, ...]:
@@ -169,6 +173,8 @@ class Paper:
             lines += [f"  eprint = {{{self.arxiv_id}}},", "  archiveprefix = {arXiv},"]
         if self.url:
             lines.append(f"  url = {{{self.url}}},")
+        if self.retracted:
+            lines.append("  note = {Retracted},")
         lines.append("}")
         return "\n".join(lines)
 
@@ -186,6 +192,7 @@ class Paper:
             "url": self.url,
             "cite_key": self.cite_key,
             "source_records": [r.to_dict() for r in self.source_records],
+            "retracted": self.retracted,
         }
 
     @classmethod
@@ -203,6 +210,7 @@ class Paper:
                 retrieved_at=str(r.get("retrieved_at", "")),
                 citations=int(r["citations"]) if r.get("citations") is not None else None,
                 has_doi=bool(r["has_doi"]) if r.get("has_doi") is not None else None,
+                retracted=r["retracted"] if isinstance(r.get("retracted"), bool) else None,
             )
             for r in data.get("source_records", [])
             if isinstance(r, dict)
@@ -220,6 +228,7 @@ class Paper:
             url=str(data.get("url", "")),
             source_records=records,
             bib_key=str(data.get("cite_key", "")),
+            retracted=data.get("retracted") is True,
         )
 
 

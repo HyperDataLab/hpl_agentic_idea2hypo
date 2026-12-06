@@ -8,6 +8,7 @@ import httpx
 import pytest
 
 from idea2hypothesis.config import LiteratureConfig
+from idea2hypothesis.literature.landscape import LandscapeChecks
 from idea2hypothesis.literature.models import Paper
 from idea2hypothesis.literature.providers.arxiv import ArxivProvider, build_search_query
 from idea2hypothesis.literature.providers.http import CircuitBreaker, ProviderError
@@ -40,6 +41,7 @@ OPENALEX_PAYLOAD = {
             "publication_year": 2021,
             "primary_location": {"source": {"display_name": "Sleep Medicine"}},
             "cited_by_count": 42,
+            "is_retracted": True,
             "doi": "https://doi.org/10.1000/ABC",
             "ids": {
                 "openalex": "https://openalex.org/W123",
@@ -118,6 +120,108 @@ async def test_openalex_parsing_and_request_shape() -> None:
     assert paper.source_records[0].provider == "openalex"
     assert paper.source_records[0].source_id == "https://openalex.org/W123"
     assert paper.source_records[0].retrieved_at
+    assert "is_retracted" in params["select"].split(",")
+    assert paper.retracted is True
+    assert paper.source_records[0].retracted is True
+    assert papers[1].retracted is False
+
+
+@pytest.mark.parametrize("mode", ["general", "sr"])
+async def test_duplication_query_broadening_and_review_filters(mode: str) -> None:
+    filters: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        params = request.url.params
+        filter_ = params["filter"]
+        filters.append(filter_)
+        words = filter_.split(",")[0].split(":", 1)[1].split()
+        count = 3 if len(words) == 12 else 25
+        uid = 9 if "study-protocol" in filter_ else 1
+        item = {
+            "id": f"https://openalex.org/W{uid}",
+            "title": "A neighbour",
+            "publication_year": 2024,
+            "doi": "https://doi.org/10.1000/X",
+            "cited_by_count": 4,
+            "relevance_score": 8.5,
+        }
+        assert params["per_page"] == ("5" if uid == 9 else "10")
+        expected_sort = "publication_date:desc" if "," in filter_ else "relevance_score:desc"
+        assert params["sort"] == expected_sort
+        return httpx.Response(200, json={"meta": {"count": count}, "results": [item]})
+
+    async with client_for(handler) as client:
+        checks = LandscapeChecks(OpenAlexProvider(client, min_interval=0, sleep=no_sleep))
+        report, warnings = await checks.duplication_test(
+            "Can sleep improve morning exam results among first-year university students "
+            "after long weekend course schedules and travel delays?",
+            mode=mode,
+        )
+
+    assert not warnings
+    assert len(report["broadened_from"].split()) == 12
+    assert "improve" not in report["query_used"] and "delays" not in report["broadened_from"]
+    assert report["neighbours"] == [
+        {
+            "title": "A neighbour",
+            "year": 2024,
+            "doi": "10.1000/x",
+            "openalex_id": "W1",
+            "url": "https://doi.org/10.1000/x",
+            "cited_by_count": 4,
+            "relevance": 8.5,
+            "retracted": False,
+        }
+    ]
+    prefix = "title_and_abstract.search:"
+    chosen = prefix + report["query_used"]
+    assert filters[:2] == [prefix + report["broadened_from"], chosen]
+    if mode == "sr":
+        assert filters[2:] == [
+            chosen + ",study_designs.id:systematic-review|meta-analysis",
+            chosen + ",type:review",
+            chosen + ",study_designs.id:study-protocol",
+        ]
+        assert [p["openalex_id"] for p in report["existing_reviews"]] == ["W1"]
+        assert [p["openalex_id"] for p in report["existing_protocols"]] == ["W9"]
+    else:
+        assert len(filters) == 2
+        assert report["existing_reviews"] is report["existing_protocols"] is None
+
+
+async def test_duplication_uses_review_type_when_study_design_is_rejected() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "study_designs.id" in request.url.params["filter"]:
+            return httpx.Response(400)
+        row = {"id": "https://openalex.org/W1", "title": "An OpenAlex review"}
+        return httpx.Response(200, json={"meta": {"count": 25}, "results": [row]})
+
+    async with client_for(handler) as client:
+        checks = LandscapeChecks(OpenAlexProvider(client, min_interval=0, sleep=no_sleep))
+        report, warnings = await checks.duplication_test("Sleep duration", mode="sr")
+    assert len(warnings) == 2 and all("HTTP 400" in w for w in warnings)
+    assert report["existing_reviews"][0]["title"] == "An OpenAlex review"
+    assert report["existing_protocols"] is None
+
+
+async def test_landscape_cache_keeps_results_and_reports_provider_error(tmp_path: Path) -> None:
+    failed = False
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if failed:
+            return httpx.Response(503)
+        return httpx.Response(200, json={"meta": {"count": 0}, "results": []})
+
+    async with client_for(handler) as client:
+        checks = LandscapeChecks(
+            OpenAlexProvider(client, min_interval=0, max_retries=1), FileCache(tmp_path)
+        )
+        original, warnings = await checks.duplication_test("Sleep duration")
+        assert not warnings
+        failed = True
+        cached, warnings = await checks.duplication_test("Sleep duration")
+    assert cached == original
+    assert len(warnings) == 1 and "HTTP 503" in warnings[0] and "cached results" in warnings[0]
 
 
 def test_reconstruct_abstract_handles_missing_index() -> None:

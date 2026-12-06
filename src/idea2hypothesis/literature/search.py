@@ -28,6 +28,7 @@ from idea2hypothesis.literature.providers.openalex import BASE_URL as OPENALEX_U
 from idea2hypothesis.literature.providers.openalex import OpenAlexProvider
 from idea2hypothesis.literature.providers.semantic_scholar import BASE_URL as S2_URL
 from idea2hypothesis.literature.providers.semantic_scholar import SemanticScholarProvider
+from idea2hypothesis.storage.artifacts import write_json_atomic
 
 logger = logging.getLogger(__name__)
 
@@ -64,23 +65,40 @@ class FileCache:
         return self._root / f"{hashlib.sha256(raw.encode()).hexdigest()[:20]}.json"
 
     def get(self, provider: str, query: str, limit: int, year_min: int) -> list[Paper] | None:
+        data = self.get_data(provider, query, limit=limit, year_min=year_min)
+        if data is None:
+            return None
+        return [Paper.from_dict(p) for p in data.get("papers", []) if isinstance(p, dict)]
+
+    def get_data(
+        self, provider: str, query: str, *, limit: int = 0, year_min: int = 0
+    ) -> dict[str, Any] | None:
         path = self._path(provider, query, limit, year_min)
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            if isinstance(data, dict) and time.time() - float(data["timestamp"]) <= _MAX_STALE_SEC:
+                return data
+        except (OSError, ValueError, TypeError, KeyError):
             return None
-        if time.time() - float(data.get("timestamp", 0)) > _MAX_STALE_SEC:
-            return None
-        return [Paper.from_dict(p) for p in data.get("papers", []) if isinstance(p, dict)]
+        return None
 
     def put(
         self, provider: str, query: str, limit: int, year_min: int, papers: list[Paper]
     ) -> None:
+        self.put_data(
+            provider,
+            query,
+            {"papers": [p.to_dict() for p in papers]},
+            limit=limit,
+            year_min=year_min,
+        )
+
+    def put_data(
+        self, provider: str, query: str, data: dict[str, Any], *, limit: int = 0, year_min: int = 0
+    ) -> None:
         path = self._path(provider, query, limit, year_min)
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            payload = {"timestamp": time.time(), "papers": [p.to_dict() for p in papers]}
-            path.write_text(json.dumps(payload), encoding="utf-8")
+            write_json_atomic(path, {**data, "timestamp": time.time()})
         except OSError:
             logger.debug("literature cache write failed", exc_info=True)
 

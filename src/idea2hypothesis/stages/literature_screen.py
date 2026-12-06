@@ -211,6 +211,8 @@ def _decision(
         "false_friend": None,
         "anchor": anchor,
     }
+    if row.get("retracted") is True:
+        return {**base, "decision": "rejected", "reason": "retracted"}
     if screened is None:
         return {
             **base,
@@ -250,7 +252,12 @@ def _cut_reason(reason: str, cap: int) -> str:
 def _anchor_counts(decisions: list[dict[str, Any]]) -> dict[str, int]:
     """Decisions on anchor papers: ``screened`` and one count per decision."""
     rows = [d for d in decisions if d.get("anchor")]
-    counts = {"screened": len(rows), "kept": 0, "rejected": 0, "unscored": 0}
+    counts = {
+        "screened": sum(d["reason"] != "retracted" for d in rows),
+        "kept": 0,
+        "rejected": 0,
+        "unscored": 0,
+    }
     for row in rows:
         counts[row["decision"]] = counts.get(row["decision"], 0) + 1
     return counts
@@ -261,15 +268,16 @@ async def run(ctx: StageContext) -> list[str]:
     research = ctx.config.research
     keywords = topic_keywords(ctx.topic, ctx.domains)
     anchor_ids = set(read_anchors(ctx.artifacts))
-    anchors = [r for r in candidates if str(r["paper_id"]) in anchor_ids]
-    others = [r for r in candidates if str(r["paper_id"]) not in anchor_ids]
+    eligible = [r for r in candidates if r.get("retracted") is not True]
+    anchors = [r for r in eligible if str(r["paper_id"]) in anchor_ids]
+    others = [r for r in eligible if str(r["paper_id"]) not in anchor_ids]
     graph_found = [r for r in others if _snowballed(r)]
     others = [r for r in others if not _snowballed(r)]
     to_screen, dropped = prefilter(others, keywords)
     bypassed = False
     if not to_screen:  # nothing overlaps: let the reviewer model judge everything instead
         to_screen, dropped, bypassed = list(others), [], True
-    # Anchors and snowballed papers are always screened, never pre-filtered.
+    # Eligible anchors and snowballed papers bypass the keyword pre-filter.
     to_screen = [*anchors, *graph_found, *to_screen]
 
     batches = make_batches(to_screen)
@@ -399,8 +407,9 @@ async def run(ctx: StageContext) -> list[str]:
         )
     warnings = []
     if anchor_ids and counts["anchors"]["rejected"]:
+        total_anchors = sum(d["anchor"] for d in decisions)
         warnings.append(
-            f"{counts['anchors']['rejected']} of {counts['anchors']['screened']} PaperLab anchor "
+            f"{counts['anchors']['rejected']} of {total_anchors} PaperLab anchor "
             "papers were rejected by screening (reasons in review.json)"
         )
     if counts["unscored"]:

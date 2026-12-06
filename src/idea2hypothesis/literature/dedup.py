@@ -32,13 +32,12 @@ def _merge(primary: Paper, other: Paper) -> Paper:
         len(primary.abstract),
     ):
         primary, other = other, primary
-    seen: set[tuple[str, str]] = set()
-    records: list[SourceRecord] = []
+    records: dict[tuple[str, str], SourceRecord] = {}
     for record in (*primary.source_records, *other.source_records):
         key = (record.provider, record.source_id)
-        if key not in seen:
-            seen.add(key)
-            records.append(record)
+        saved = records.setdefault(key, record)
+        if saved.retracted is None or record.retracted is True:
+            records[key] = dataclasses.replace(saved, retracted=record.retracted)
     return dataclasses.replace(
         primary,
         doi=primary.doi or other.doi,
@@ -49,7 +48,8 @@ def _merge(primary: Paper, other: Paper) -> Paper:
         year=primary.year or other.year,
         authors=primary.authors or other.authors,
         references=primary.references or other.references,
-        source_records=tuple(records),
+        retracted=primary.retracted or other.retracted,
+        source_records=tuple(records.values()),
     )
 
 
