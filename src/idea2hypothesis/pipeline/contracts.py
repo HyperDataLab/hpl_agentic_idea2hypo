@@ -25,6 +25,7 @@ from idea2hypothesis.storage.artifacts import ArtifactStore
 SCHEMA_VERSION = 1
 PREDICTIONS = ("> 0", "< 0", "≠ 0")
 EVIDENCE_SCOPES = ("abstract", "full_text")
+FULLTEXT_CARD_SOURCES = ("paperlab_model", "lab_pdf", "paperlab_queue")
 DECISIONS = (
     "kept", "rejected", "below_cutoff", "unscored", "prefiltered", "dropped_by_reviewer"
 )  # fmt: skip
@@ -301,6 +302,12 @@ def check_card(card: Any, shortlist_ids: set[str]) -> Findings:
         card.get("evidence_scope") in EVIDENCE_SCOPES,
         f"card {cid}: evidence_scope must be one of {list(EVIDENCE_SCOPES)}",
     )
+    if "fulltext_source" in card:
+        scope = card.get("evidence_scope")
+        sources = FULLTEXT_CARD_SOURCES if scope == "full_text" else ("abstract",)
+        f.require(
+            card["fulltext_source"] in sources, f"card {cid}: source must match evidence scope"
+        )
     for key in CARD_FIELDS:
         present = key in card and (card[key] is None or _text(card[key]))
         f.require(present, f"card {cid}: field {key} must be text or null")
@@ -849,6 +856,36 @@ def _v_literature_screen(ld: _Loader, f: Findings) -> None:
         f.extend(check_screen(candidates, shortlist, review))
 
 
+def _check_fulltext_queue(meta: dict[str, Any], f: Findings) -> None:
+    if not f.require(isinstance(meta, dict), "knowledge_meta.json must be an object"):
+        return
+    if "fulltext_request_ids" not in meta:
+        return
+    ids = meta["fulltext_request_ids"]
+    if f.require(isinstance(ids, list) and all(_text(rid) for rid in ids), "invalid request IDs"):
+        f.require(
+            meta.get("fulltext_request_id") == next(iter(ids), None),
+            "fulltext_request_id must match the first fulltext_request_ids entry",
+        )
+    for name, states in (
+        ("fulltext_pending_dois", ("queued", "downloading", "analysing")),
+        ("fulltext_unavailable", ("failed", "not_found", "invalid")),
+    ):
+        rows = meta.get(name)
+        if not f.require(isinstance(rows, list), f"{name} must be an array"):
+            continue
+        for row in rows:
+            if f.require(isinstance(row, dict), f"{name} must contain objects"):
+                f.require(_text(row.get("doi")), f"{name} item needs a DOI")
+                f.require(row.get("state") in states, f"{name} item has an invalid state")
+                if name == "fulltext_unavailable":
+                    reason = row.get("reason")
+                    f.require(
+                        "reason" in row and (reason is None or isinstance(reason, str)),
+                        f"{name} item needs a reason string or null",
+                    )
+
+
 def _v_knowledge_extract(ld: _Loader, f: Findings) -> None:
     shortlist = ld.jsonl(Stage.LITERATURE_SCREEN, "shortlist.jsonl")
     ids = {str(r["paper_id"]) for r in shortlist}
@@ -865,7 +902,9 @@ def _v_knowledge_extract(ld: _Loader, f: Findings) -> None:
             ld.art.exists(int(Stage.KNOWLEDGE_EXTRACT), f"cards/{card.get('card_id')}.md"),
             f"card {card.get('card_id')} has no markdown rendering",
         )
-    ld.json(Stage.KNOWLEDGE_EXTRACT, "knowledge_meta.json")
+    meta = ld.json(Stage.KNOWLEDGE_EXTRACT, "knowledge_meta.json")
+    if meta is not None:
+        _check_fulltext_queue(meta, f)
 
 
 def card_source_text(cards: Iterable[dict[str, Any]]) -> str:

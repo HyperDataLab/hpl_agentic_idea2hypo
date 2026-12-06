@@ -5,8 +5,8 @@
 * The PDF Paper Fetch Hub stored, read by GROBID: the Worker looks the DOI up in the lab's R2
   bucket (``papers/{doiKey}.pdf``) and returns GROBID's TEI.
 
-Either one missing is ``None``: stage 6 then reads the abstract, and lists a DOI the lab has no PDF
-for so it can be queued in Paper Fetch Hub.
+A missing model or PDF returns ``None``. Stage 6 can request the missing DOI from PaperLab and
+read the resulting model through the same model endpoint.
 """
 
 from __future__ import annotations

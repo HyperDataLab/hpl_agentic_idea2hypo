@@ -10,8 +10,10 @@ from typing import Any
 import httpx
 import pytest
 
+from idea2hypothesis.literature.fulltext_requests import ItemState
 from tests.fixtures import FixtureLiterature, FixtureLLM
 from tests.fixtures.api_helpers import SERVER_KEY, FakePlatform, Harness, harness, run_body
+from tests.fixtures.fixture_fulltext import FixtureFulltext
 
 ENVELOPE_KEYS = {"source_seq", "type", "stage_key", "actor", "payload"}
 
@@ -64,6 +66,32 @@ async def test_idempotency_survives_an_app_restart(tmp_path: Path) -> None:
         assert again.json()["popper_run_id"] == run_id
         assert len(h2.service.store.list_run_ids()) == 1
         assert await h2.events(run_id) == before
+
+
+async def test_fulltext_options_reach_stage_six_and_the_snapshot(tmp_path: Path) -> None:
+    async with harness(tmp_path) as h:
+        port = FixtureFulltext()
+        services = h.service.services()
+        services.fulltext = port
+        services.fulltext_requests = port
+        response = await h.start("fulltext", review_mode="auto", fulltext_required=True,
+                                 fulltext_wait_seconds=0)  # fmt: skip
+        assert response.status_code == 201
+        run_id = response.json()["popper_run_id"]
+        await h.settle()
+        record = h.service.record(run_id)
+        assert record["status"] == "failed"
+        assert record["error"]["code"] == "FULLTEXT_COVERAGE"
+        snapshot = h.service.store.read_snapshot(run_id, "config")
+        assert snapshot["run"]["fulltext_required"] is True
+        assert snapshot["run"]["fulltext_wait_seconds"] == 0
+        request_id = next(iter(port.batches))
+        port.status_items = {doi: (ItemState.READY, None) for doi in port.batches[request_id]}
+        assert (await h.client.post(f"/runs/{run_id}/resume")).status_code == 200
+        await h.settle()
+        assert h.service.record(run_id)["status"] == "completed"
+        assert len(port.requests) == 1
+        assert port.status_calls == [request_id]
 
 
 async def test_state_lookup_by_either_id(tmp_path: Path) -> None:

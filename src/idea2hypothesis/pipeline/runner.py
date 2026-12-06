@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import os
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -157,6 +158,20 @@ def build_context(
     text = feedback.get("text", "") if int(stage) in feedback.get("stages", []) else ""
     attempt = int(record["attempt"])
     stage_run = _stage_run(services, run_id, int(stage))
+    config = services.config
+    if stage == Stage.KNOWLEDGE_EXTRACT:
+        config = replace(
+            config,
+            research=replace(
+                config.research,
+                fulltext_required=record.get(
+                    "fulltext_required", config.research.fulltext_required
+                ),
+                fulltext_wait_seconds=record.get(
+                    "fulltext_wait_seconds", config.research.fulltext_wait_seconds
+                ),
+            ),
+        )
 
     async def report(kind: str, data: dict[str, Any]) -> None:
         await _emit(
@@ -172,7 +187,7 @@ def build_context(
         domains=tuple(record.get("domains", [])),
         constraints=tuple(record.get("constraints", [])),
         case=record.get("case"),
-        config=services.config,
+        config=config,
         llm=llm or services.llm,
         literature=services.literature,
         prompts=services.prompts,
@@ -186,6 +201,8 @@ def build_context(
         report=report,
         role_llms=role_llms if role_llms is not None else dict(services.role_llms),
         fulltext=services.fulltext,
+        fulltext_requests=services.fulltext_requests,
+        clock=services.clock,
         corpus=services.corpus,
         citations=services.citations,
     )
@@ -294,6 +311,15 @@ async def create_run(request: RunRequest, services: Services) -> str:
     domains = list(request.domains or cfg.research.domains)
     constraints = list(request.constraints or cfg.research.constraints)
     case = request.case or None
+    required = request.fulltext_required
+    wait_seconds = request.fulltext_wait_seconds
+    if required is None:
+        required = cfg.research.fulltext_required
+    if wait_seconds is None:
+        wait_seconds = cfg.research.fulltext_wait_seconds
+    if wait_seconds < 0:
+        raise ValueError("fulltext_wait_seconds must be non-negative")
+    fulltext_options = {"fulltext_required": required, "fulltext_wait_seconds": wait_seconds}
 
     record = {
         "status": RunStatus.RUNNING.value,
@@ -312,14 +338,18 @@ async def create_run(request: RunRequest, services: Services) -> str:
         "feedback": None,
         "worker": None,
         "usage": UsageMeter().snapshot(),
+        **fulltext_options,
     }
     snapshot = {
-        **cfg.snapshot(),
+        **replace(cfg, research=replace(
+            cfg.research, fulltext_required=required, fulltext_wait_seconds=wait_seconds
+        )).snapshot(),  # fmt: skip
         "run": {
             "review_mode": mode,
             "domains": domains,
             "constraints": constraints,
             "case": case,
+            **fulltext_options,
         },
     }
     services.store.create(

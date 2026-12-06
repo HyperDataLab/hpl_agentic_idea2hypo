@@ -28,7 +28,7 @@ this run and every listed file still matches its hash.
 | 3 | `SEARCH_STRATEGY` | `stage-02/problem_tree.json` | `search_plan.yaml`, `queries.json`, `sources.json` | `INVALID_SEARCH_PLAN` |
 | 4 | `LITERATURE_COLLECT` | `stage-03/queries.json` | `candidates.jsonl`, `references.bib`, `search_meta.json` | `NO_LITERATURE` |
 | 5 | `LITERATURE_SCREEN` | `stage-04/candidates.jsonl` | `shortlist.jsonl`, `screen_meta.json`, `review.json` | `EMPTY_SHORTLIST` |
-| 6 | `KNOWLEDGE_EXTRACT` | `stage-05/shortlist.jsonl` | `cards/<card_id>.json`, `cards/<card_id>.md`, `knowledge_meta.json` | `INVALID_CARDS` |
+| 6 | `KNOWLEDGE_EXTRACT` | `stage-05/shortlist.jsonl`, `stage-04/anchors.jsonl` when present | `cards/<card_id>.json`, `cards/<card_id>.md`, `knowledge_meta.json` | `INVALID_CARDS` |
 | 7 | `SYNTHESIS` | `stage-06/knowledge_meta.json` and cards, `stage-02/problem_tree.json` | `synthesis.json`, `synthesis.md` | `INVALID_SYNTHESIS` |
 | 8 | `HYPOTHESIS_GEN` | `stage-07/synthesis.json`, cards | `hypotheses.json`, `hypotheses.md`, `perspectives/`, `novelty_report.json` (when `research.novelty_check`) | `INVALID_HYPOTHESES` |
 | 9 | `ARGUMENT_MAP` | `stage-08/hypotheses.json`, `stage-07/synthesis.json` | `argument_map.json`, `semantic_graph.json`, `research_canvas.json` | `INVALID_ARGUMENT_MAP` |
@@ -36,7 +36,7 @@ this run and every listed file still matches its hash.
 Stage 9 is the end of the research pipeline. Stages 10 to 12 belong to stage-2 experiment runs, which
 are separate runs; their contract is [stage2-experiments.md](stage2-experiments.md). Other failure codes a run can end with:
 `TOPIC_NOT_RESEARCHABLE` (stage 1), `TOPIC_BELOW_THRESHOLD` (stage 2, overall topic score below
-`research.min_topic_score`), `NO_CARDS` (stage 6), `NO_PERSPECTIVES` (stage 8),
+`research.min_topic_score`), `NO_CARDS` and `FULLTEXT_COVERAGE` (stage 6), `NO_PERSPECTIVES` (stage 8),
 `LLM_OUTPUT_INVALID` (model output still invalid after repair), `LLM_CONFIG`, `LLM_TIMEOUT`,
 `LLM_RATE_LIMITED`, `LLM_ERROR`, `MISSING_INPUT`, `STAGE_ERROR`, `INTERNAL_ERROR`.
 
@@ -102,12 +102,43 @@ decision `dropped_by_reviewer`.
 
 ## Stage 6: KNOWLEDGE_EXTRACT
 
-One card per shortlisted paper that has an abstract (`skipped` in `knowledge_meta.json` lists the
-others with a reason). `cards/<card_id>.json`: `card_id` = `card-<paper_id>`, `paper_id`, `title`,
-`cite_key`, `year`, `venue`, `doi`, `arxiv_id`, `url`, `evidence_scope` (`abstract` or `full_text`), and `problem`, `method`, `data`, `metrics`,
-`findings`, `limitations`, each text or `null`. Nothing is filled with template text. Every card
-also has a `.md` rendering. `knowledge_meta.json`: `shortlist_size`, `cards`, `evidence_scope`,
-`skipped`.
+Stage 6 reads the shortlist and any PaperLab anchors. With lab full text enabled, it tries the
+published anchor models and PDFs already in the lab bucket, then requests the remaining DOIs from
+PaperLab in batches of up to 200. A rerun checks existing request IDs and submits DOIs still missing
+from the active requests. A `ready` item is read from its published paper model.
+
+`fulltext_wait_seconds` is a non-negative run option and defaults to `600`. Stage 6 polls every
+30 seconds within this shared wait budget. With `0`, it uses the submission response or checks a
+saved request once and proceeds immediately. Use `research.fulltext_wait_seconds` to configure the
+default. `fulltext_required` defaults to `false` and can also be set in `research`. For Platform
+runs, enabling it turns on lab full-text retrieval when a Worker is configured. When required,
+at least 70% of the shortlist and at least five papers must have readable full text. Below either
+threshold, `FULLTEXT_COVERAGE` gives the available and shortlisted counts and the PaperLab request
+IDs. Resuming the run checks those requests for new models. Both run options are recorded in the
+configuration snapshot.
+
+Each shortlisted paper with an abstract or readable full text gets one card. `skipped` identifies
+papers that have neither. `cards/<card_id>.json` includes `card_id` (`card-<paper_id>`), `paper_id`,
+`title`, `cite_key`, `year`, `venue`, `doi`, `arxiv_id`, `url`, `evidence_scope` (`abstract` or
+`full_text`), `fulltext_source` (`abstract`, `paperlab_model`, `lab_pdf`, or `paperlab_queue`), and
+the evidence fields `problem`, `method`, `data`, `metrics`, `findings`, and `limitations`. Each
+evidence field is text or `null`. Every card has a `.md` rendering.
+
+`knowledge_meta.json` includes `shortlist_size`, `cards`, `full_text_cards`, `evidence_scope`,
+`fulltext_sources`, and `skipped`.
+
+### Queue metadata
+
+- `fulltext_request_id` holds the first request ID or `null`. `fulltext_request_ids` lists all
+  request IDs for the current shortlist.
+- `fulltext_missing_dois` lists DOIs still without readable full text. `fulltext_pending_dois`
+  lists `{doi, state}` for unresolved items in `queued`, `downloading`, or `analysing`.
+- `fulltext_unavailable` lists `{doi, state, reason}` for unresolved `failed` or `not_found` items
+  and rejected DOIs (`invalid`). An absent PaperLab reason is `null`.
+- `fulltext_missing_models` records anchor papers whose published models could not be read.
+  `fulltext_errors` records lookup failures, including a ready model that could not be read.
+
+Without required coverage, unresolved papers use their abstracts when available.
 
 ## Stage 7: SYNTHESIS
 

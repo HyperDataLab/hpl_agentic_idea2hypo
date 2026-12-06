@@ -20,7 +20,7 @@ i2h-worker (worker/)                         Authorization: Bearer <ID token>; t
   └─ R2 bucket paper-fetch (shared with Paper Fetch Hub and PaperLab)
        i2h/runs/<engine run id>/…   run folders (mirror of the container's disk)
        papers/<doiKey>.pdf          PDFs fetched by Paper Fetch Hub (read only)
-PaperLab worker (paperlab-pdf-worker): Lab KG, SciAtlas, corpora, paper models, GROBID
+PaperLab worker (paperlab-pdf-worker): Lab KG, SciAtlas, corpora, paper models, GROBID, full-text queue
 ```
 
 ## Who holds which secret
@@ -64,7 +64,7 @@ project). Errors are `{ "error": code, "message": text }`.
 | GET | `/v1/projects/:p/runs/:r` | `{run_id, status, message, cost_usd, last_seq}` plus the run list record (`topic, review_mode, domains, created_by, created_at, …`); `status` is `starting`, `running`, `paused`, `awaiting_review`, `completed` or `failed` |
 | GET | `/v1/projects/:p/runs/:r/events` | `Accept: text/event-stream`: SSE from `after` / `Last-Event-ID` (`event: run-event`, `id` = `seq`; `event: run-ended` when the run is over; `: keep-alive` every 20 s). Otherwise `?after=&limit=` → `{events, last_seq}` |
 | POST | `/v1/projects/:p/runs/:r/pause`, `/cancel` | — |
-| POST | `/v1/projects/:p/runs/:r/resume` | `{llm?}` |
+| POST | `/v1/projects/:p/runs/:r/resume` | `{llm?}`. A run that failed with `FULLTEXT_COVERAGE` checks the saved PaperLab requests again |
 | POST | `/v1/projects/:p/runs/:r/gates/:gateId` | `{option_id: approve\|drop\|reject, dropped?, note?, llm?}` |
 | GET | `/v1/projects/:p/runs/:r/artifacts/stage-NN/<file>` | a stage artifact from the mirror (JSON / Markdown); stages 01 to 12 |
 | POST | `/v1/projects/:p/runs/:r/narration` | `{stage_key, mode: explain\|dialogue, digest (the step's content, ≤48k chars), cast?, llm?}` → `{script_key, segments: [{speaker, text}], dropped_numbers, cached, tts}`: a Vietnamese script grounded in `digest` (`worker/src/narration.ts`); cached in R2 `i2h/narration/<runId>/`, so `llm` is needed only the first time (`400 llm_required`) |
@@ -95,6 +95,8 @@ from `model` makes the debate judge independent (`debate_record.json` `independe
 | `GET /internal/runs/:engineRunId/files`, `GET\|PUT …/files/<path>` | `storage/mirror.py`; `PUT` carries `X-Content-SHA256`, checked |
 | `POST /internal/runs/:r/lab/v1/kg/search`, `…/v1/sciatlas/search`, `GET …/corpora/:id`, `GET …/v1/papers/:id/model` | `literature/providers/lab_sources.py`, forwarded to PaperLab with the run's newest token; `409 no_token` when nobody signed in follows the run |
 | `POST /internal/runs/:r/lab/fulltext` `{doi}` | `literature/fulltext.py`: `papers/<doiKey>.pdf` → PaperLab GROBID → TEI; 404 when the lab has no PDF |
+| `POST /internal/runs/:r/lab/v1/fulltext/requests` | `literature/fulltext_requests.py` submits up to 200 DOIs to the PaperLab queue. The Worker forwards the request with the run's newest token |
+| `GET /internal/runs/:r/lab/v1/fulltext/requests/:id` | `literature/fulltext_requests.py` reads the status of a queue request by UUID, with the run's newest token |
 | `POST /internal/runs/:r/sandbox/exec` `{files, entry, timeout_s}` | stage 2: runs `python -I <entry>` in the run's `SandboxContainer` (`sandbox/server.py`) → `{exit_code, timed_out, stdout_tail, stderr_tail, output}`. At most 8 files of 200 KB with plain names, `timeout_s` 1 to 300; `400` for a bad job, `404` for an unknown run, `409 sandbox_busy`, `503 sandbox_unavailable` (no instance free: `max_instances = 2`) |
 | `GET /internal/settings/sources` | literature providers: `{sources: {openalex: [{id, email, api_key}], semantic_scholar: [...], crossref: [...]}}`, the enabled accounts set in the app, in `position` then creation order; the engine tries them in turn when one is rate limited and adds its own env accounts (`OPENALEX_API_KEY`, `OPENALEX_MAILTO`, `S2_API_KEY`) after them |
 
@@ -111,10 +113,11 @@ nothing is stored or it is disabled). Only a Worker of this account with a servi
 | `lab_kg` | the lab KG's own OpenAlex copy | `sources.lab_kg` |
 | `sciatlas` | **ids only**, records from OpenAlex | SciAtlas's licence is not stated; as in PaperLab, nothing else of its answer is kept |
 | PaperLab corpora (anchors, not a search source) | members resolved in OpenAlex by DOI / OpenAlex id; read in full text in stage 6 from `/v1/papers/sha256-<hex>/model` | `sources.corpus_id` / `corpus_ids`; turns full text on; `anchors.jsonl` and `search_meta.json` `anchors` |
-| full text (stage 6) | GROBID TEI of PDFs Paper Fetch Hub stored | `sources.fulltext`; cards say `evidence_scope: "full_text"`; `knowledge_meta.json` lists `fulltext_missing_dois` to queue in Paper Fetch Hub, then redo stage 6 |
+| full text (stage 6) | GROBID TEI of lab PDFs and published models from the PaperLab queue | `sources.fulltext` enables retrieval. The run options `fulltext_wait_seconds` (default `600`) and `fulltext_required` (default `false`) control polling and the coverage requirement. `knowledge_meta.json` records the request IDs and unresolved DOIs |
 
-A lab source that fails (no token, quota, KG not configured) is recorded per source in
-`search_meta.json` and never fails the run; full text that fails falls back to the abstract.
+A lab search source that fails (no token, quota, KG setup) is recorded per source in
+`search_meta.json`. Stage 6 can use an abstract while full text is unavailable. Required coverage
+is checked against the full texts actually read.
 
 ## Run storage
 
